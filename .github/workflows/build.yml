@@ -1,13 +1,16 @@
 name: Build
 
+# Every push and pull request builds the firmware. A pushed tag v* (git tag v0.1.0 && git push
+# origin v0.1.0) also publishes a GitHub release with the hex, the DFU package and their checksums.
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write   # the release on a tag; other runs only read
 
 jobs:
   firmware:
@@ -16,6 +19,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: true
+          fetch-depth: 0   # tags for the version (git describe)
 
       - name: Arm GNU toolchain
         uses: carlosperate/arm-none-eabi-gcc-action@v1
@@ -25,12 +29,18 @@ jobs:
       - name: TinyUSB dependencies (nrfx, CMSIS)
         run: python3 tinyusb/tools/get_deps.py nrf
 
+      - name: Version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then v="$GITHUB_REF_NAME"; else v=$(git describe --tags --always); fi
+          echo "FW_VERSION=$v" >> "$GITHUB_ENV"
+          echo "Firmware version: $v"
+
       - name: Build
-        run: make BOARD=nrf52840dongle -j"$(nproc)"
+        run: make BOARD=nrf52840dongle -j"$(nproc)" FW_VERSION="$FW_VERSION"
 
       - name: Build with debug commands
         run: |
-          make BOARD=nrf52840dongle DEBUG_CMDS=1 -j"$(nproc)" BUILD=_build/debug
+          make BOARD=nrf52840dongle DEBUG_CMDS=1 -j"$(nproc)" BUILD=_build/debug FW_VERSION="$FW_VERSION"
           test -f _build/debug/harmony-ng-rf-dongle.hex
 
       # nrfutil 6.1.7 (the last pip release) needs Python 3.9, which the runner image no longer
@@ -50,3 +60,18 @@ jobs:
           path: |
             _build/nrf52840dongle/harmony-ng-rf-dongle.hex
             harmony-ng-rf-dongle-dfu.zip
+
+      - name: Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir release
+          cp _build/nrf52840dongle/harmony-ng-rf-dongle.hex "release/harmony-ng-rf-dongle-$FW_VERSION.hex"
+          cp harmony-ng-rf-dongle-dfu.zip "release/harmony-ng-rf-dongle-$FW_VERSION-dfu.zip"
+          cp _build/debug/harmony-ng-rf-dongle.hex "release/harmony-ng-rf-dongle-$FW_VERSION-debug.hex"
+          (cd release && sha256sum * > sha256sums.txt)
+          pre=""
+          case "$FW_VERSION" in *-*) pre="--prerelease" ;; esac   # v0.2.0-rc1
+          gh release create "$FW_VERSION" release/* --title "$FW_VERSION" --generate-notes $pre \
+            --notes "Flash: nrfutil dfu usb-serial -pkg harmony-ng-rf-dongle-$FW_VERSION-dfu.zip -p /dev/ttyACM0 (dongle in its bootloader, see the README). The -debug hex has the research console commands."

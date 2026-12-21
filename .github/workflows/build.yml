@@ -33,16 +33,16 @@ jobs:
           make BOARD=nrf52840dongle DEBUG_CMDS=1 -j"$(nproc)" BUILD=_build/debug
           test -f _build/debug/harmony-ng-rf-dongle.hex
 
-      # nrfutil 6.1.7 (the last pip release) needs Python 3.9
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.9'
+      # nrfutil 6.1.7 (the last pip release) needs Python 3.9, which the runner image no longer
+      # has: uv brings its own
+      - uses: astral-sh/setup-uv@v6
 
       - name: DFU package
         run: |
-          pip install nrfutil==6.1.7
-          nrfutil pkg generate --hw-version 52 --sd-req 0x00 --debug-mode \
+          uv run --no-project --python 3.9 --with nrfutil==6.1.7 nrfutil pkg generate \
+            --hw-version 52 --sd-req 0x00 --debug-mode \
             --application _build/nrf52840dongle/harmony-ng-rf-dongle.hex harmony-ng-rf-dongle-dfu.zip
+          test -s harmony-ng-rf-dongle-dfu.zip
 
       - uses: actions/upload-artifact@v4
         with:

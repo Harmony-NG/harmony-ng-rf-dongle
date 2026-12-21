@@ -67,7 +67,8 @@ CI builds the firmware on every push and attaches `harmony-ng-rf-dongle.hex` and
 2. Make the DFU package (CI already has one) and flash it:
 
 ```sh
-pip install nrfutil==6.1.7      # Python 3.9; or Nordic's newer nrfutil with nrf5sdk-tools
+pip install nrfutil==6.1.7      # needs Python 3.9 (or: uv tool install --python 3.9 nrfutil==6.1.7);
+                                # Nordic's newer nrfutil with nrf5sdk-tools works as well
 nrfutil pkg generate --hw-version 52 --sd-req 0x00 --debug-mode \
     --application _build/nrf52840dongle/harmony-ng-rf-dongle.hex harmony-ng-rf-dongle-dfu.zip
 nrfutil dfu usb-serial -pkg harmony-ng-rf-dongle-dfu.zip -p /dev/ttyACM0

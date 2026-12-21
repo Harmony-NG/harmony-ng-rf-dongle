@@ -58,13 +58,26 @@ make BOARD=nrf52840dongle DEBUG_CMDS=1          # with the bring-up console comm
 CI builds the firmware on every push and attaches `harmony-ng-rf-dongle.hex` and the DFU package
 `harmony-ng-rf-dongle-dfu.zip` to the run.
 
+## Releases
+
+Releases are on the [releases page](https://github.com/Harmony-NG/harmony-ng-rf-dongle/releases):
+the DFU package to flash, the hex, a hex with the debug commands, and `sha256sums.txt`. A maintainer
+makes one by pushing a tag; CI builds and publishes it:
+
+```sh
+git tag v0.1.0 && git push origin v0.1.0     # a tag with a dash (v0.2.0-rc1) is a pre-release
+```
+
+The console's `v` command shows the version a dongle runs (the tag, or `git describe` for other
+builds).
+
 ## Flash
 
 1. Put the dongle in the bootloader: press its small side button (on clones it can sit inside
    the case). The red LED pulses and `/dev/ttyACM0` appears as `1915:521f`.
    From the running firmware the console commands `f` and `F` try to enter the bootloader
    without the button.
-2. Make the DFU package (CI already has one) and flash it:
+2. Take the DFU package from the latest release (or make it from your build) and flash it:
 
 ```sh
 pip install nrfutil==6.1.7      # needs Python 3.9 (or: uv tool install --python 3.9 nrfutil==6.1.7);
@@ -104,6 +117,7 @@ never go on air.
 
 | Command | Does |
 |---|---|
+| `v` | firmware version |
 | `s` | status: channel, hopping, frame and ACK counters |
 | `l` | paired remotes (pipe, address prefix, EQuad id, name, link) |
 | `c<ch>` / `h` | fix the channel / toggle hopping |

@@ -13,6 +13,10 @@
 #include "esb_prx.h"
 #include "bond_store.h"
 
+#ifndef FW_VERSION
+#define FW_VERSION "dev"
+#endif
+
 /* USB HID IN TX ring (for reports emitted from rf_proto while HID IN is busy) */
 #define HID_TXQ_DEPTH 16
 static struct { uint8_t data[32]; uint16_t len; } s_hidq[HID_TXQ_DEPTH];
@@ -356,6 +360,15 @@ static void handle_cmd(char *line) {
         break;
     }
 #endif
+    case 'v':
+        cdc_log("harmony-ng-rf-dongle %s%s\r\n", FW_VERSION,
+#ifdef DONGLE_DEBUG
+                " (debug commands)"
+#else
+                ""
+#endif
+        );
+        break;
     case 'o':
         rf_proto_open_pairing(30, tusb_time_millis_api());
         break;
@@ -369,7 +382,7 @@ static void handle_cmd(char *line) {
         cdc_log("BONDS: erased\r\n");
         break;
     default:
-        cdc_log("cmds: s(status) c<ch> h(hop) p(last rx) l(pipes) o(open pairing 30 s) n(sniff log) u(boot info) f[hex](dfu) F(dfu) z ERASE(erase pairings)\r\n");
+        cdc_log("cmds: v(version) s(status) c<ch> h(hop) p(last rx) l(pipes) o(open pairing 30 s) n(sniff log) u(boot info) f[hex](dfu) F(dfu) z ERASE(erase pairings)\r\n");
 #ifdef DONGLE_DEBUG
         cdc_log("debug: e<0|1> b r t w d<us> k j<n> H<hub> a i<us> x<pipe> <pfx> m q<0..5> y Q<slot> <hex> W<len> <pos> <type>\r\n");
 #endif

@@ -1,0 +1,65 @@
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+
+#define RF_MAX_PIPES 6
+#include <stdbool.h>
+bool rf_proto_take_addr_dirty(void);
+bool rf_proto_queue_raw(unsigned char slot, const unsigned char *data, unsigned char len);
+bool rf_proto_pop_pairing_ack_newpipe(unsigned char *out, unsigned char *out_len);
+#define RF_ACKQ_DEPTH 8
+#define RF_ACKQ_MAX_LEN 32
+
+typedef struct {
+    bool     active;
+    uint8_t  prefix;          /* 1-byte ESB address prefix (83 B5 2n byte 5) */
+    uint16_t equad_id;        /* 0x4021 Juniper, 0x401E Sprite, etc. */
+    uint8_t  rf_addr[4];      /* 4-byte remote RF address (83 B5 3n bytes 5..8) */
+    char     name[16];        /* Remote name (83 B5 4n) */
+    uint8_t  activity_cnt;    /* 83 B3 counter */
+    bool     linked;
+    uint32_t last_rx_ms;
+} rf_pipe_t;
+
+typedef struct {
+    uint8_t data[RF_ACKQ_MAX_LEN];
+    uint8_t len;
+} rf_frame_item_t;
+
+/* Callback to push a CC2544 report (7/20/30/32 B) to host USB HID IN endpoint */
+typedef void (*rf_host_tx_cb_t)(const uint8_t *report, uint16_t len);
+typedef void (*rf_log_cb_t)(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+typedef void (*rf_pair_state_cb_t)(bool pairing_open);
+typedef void (*rf_bonds_changed_cb_t)(void);
+
+void rf_proto_init(rf_host_tx_cb_t tx_cb, rf_log_cb_t log_cb);
+void rf_proto_set_callbacks(rf_pair_state_cb_t pair_cb, rf_bonds_changed_cb_t bonds_cb);
+void rf_proto_open_pairing(uint8_t seconds, uint32_t now_ms);
+void rf_proto_close_pairing(void);
+void rf_proto_set_pair_mode(uint8_t mode);
+uint8_t rf_proto_get_pair_mode(void);
+void rf_proto_set_hub_addr(const uint8_t addr4[4]);
+void rf_proto_get_hub_addr(uint8_t out4[4]);
+void rf_proto_set_pipe(uint8_t idx, uint8_t prefix, uint16_t equad_id,
+                       const uint8_t rf_addr[4], const char *name);
+const rf_pipe_t *rf_proto_get_pipe(uint8_t idx);
+uint8_t rf_proto_power_mode(void);
+bool rf_proto_pairing_open(void);
+
+/* Host -> Dongle (from USB HID OUT /dev/hidrawN write) */
+void rf_proto_handle_host_report(const uint8_t *pkt, uint16_t len);
+
+/* Radio -> Protocol (when an uplink frame arrives with CRC OK on pipe 0..5) */
+void rf_proto_on_radio_rx(uint8_t pipe_hw, uint8_t s1, const uint8_t *payload, uint8_t len);
+
+/* Radio -> Protocol (when a pairing frame arrives on 0xBB0ADCA575) */
+void rf_proto_on_pairing_rx(uint8_t s1, const uint8_t *payload, uint8_t len);
+bool rf_proto_pop_pairing_ack(uint8_t *out, uint8_t *out_len);
+uint8_t rf_proto_build_rsp1(uint8_t out[22], uint8_t rand_id);
+
+/* Radio pulls next queued downlink frame for ACK payload (returns true if one was popped) */
+bool rf_proto_pop_ack_payload(uint8_t pipe_idx, uint8_t *out, uint8_t *out_len);
+void rf_proto_on_ack_payload_sent(uint8_t pipe_idx);
+
+/* Periodic tick (link-lost timeouts, pairing window expiry) */
+void rf_proto_tick(uint32_t now_ms);

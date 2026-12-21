@@ -1,0 +1,52 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Arm GNU toolchain
+        uses: carlosperate/arm-none-eabi-gcc-action@v1
+        with:
+          release: '13.3.Rel1'
+
+      - name: TinyUSB dependencies (nrfx, CMSIS)
+        run: python3 tinyusb/tools/get_deps.py nrf
+
+      - name: Build
+        run: make BOARD=nrf52840dongle -j"$(nproc)"
+
+      - name: Build with debug commands
+        run: |
+          make BOARD=nrf52840dongle DEBUG_CMDS=1 -j"$(nproc)" BUILD=_build/debug
+          test -f _build/debug/harmony-ng-rf-dongle.hex
+
+      # nrfutil 6.1.7 (the last pip release) needs Python 3.9
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.9'
+
+      - name: DFU package
+        run: |
+          pip install nrfutil==6.1.7
+          nrfutil pkg generate --hw-version 52 --sd-req 0x00 --debug-mode \
+            --application _build/nrf52840dongle/harmony-ng-rf-dongle.hex harmony-ng-rf-dongle-dfu.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: harmony-ng-rf-dongle
+          path: |
+            _build/nrf52840dongle/harmony-ng-rf-dongle.hex
+            harmony-ng-rf-dongle-dfu.zip

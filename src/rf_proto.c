@@ -228,6 +228,7 @@ void rf_proto_on_pairing_rx(uint8_t s1, const uint8_t *payload, uint8_t len) {
             s_pair_slot = (int8_t)slot_idx;
             uint8_t prefix = alloc_free_prefix((uint8_t)slot_idx);
             uint16_t equad_id = (uint16_t)(((uint16_t)payload[9] << 8) | payload[10]);
+            /* until request 2 brings the remote's serial number */
             uint8_t raddr[4] = { 0x00, 0x00, 0x00, (uint8_t)(slot_idx + 1) };
             const char *name = (equad_id == 0x401Eu) ? "Harmony 20+" : "Juniper";
             rf_proto_set_pipe((uint8_t)slot_idx, prefix, equad_id, raddr, name);
@@ -257,6 +258,9 @@ void rf_proto_on_pairing_rx(uint8_t s1, const uint8_t *payload, uint8_t len) {
         if (s_pair_slot < 0 || s_pair_done_ms) return;
         memcpy(s_req2_nonce, &payload[3], 4);
         memcpy(s_req2_serial, &payload[7], 4);
+        /* the remote's serial number: what the Hub's CC2544 reports for the pipe (83 B5 3n), and
+         * what hub_rf shows as the slot's RF address. Kept with the bond at the end of pairing. */
+        memcpy(s_pipes[s_pair_slot].rf_addr, &payload[7], 4);
         /* one nonce per pairing: retries of request 2 get the same answer */
         if (s_rsp[2] != 0x02u) {
             uint32_t r = pair_rand32();
@@ -384,7 +388,8 @@ static void handle_reg_read_83_b5(uint8_t pipe) {
     }
     if (pipe >= 0x20 && pipe <= 0x25) {
         uint8_t idx = (uint8_t)(pipe - 0x20);
-        if (!s_pipes[idx].active) { emit_nak(0xFF, 0x83, 0xB5, 0x03); return; }
+        /* an empty pipe reads as zeros, as on the Hub's CC2544: hub_rf then frees the slot */
+        if (!s_pipes[idx].active) { emit_report(r, sizeof(r)); return; }
         r[5] = s_pipes[idx].prefix;
         r[6] = 0x28;
         r[7] = (uint8_t)(s_pipes[idx].equad_id >> 8);
@@ -395,7 +400,7 @@ static void handle_reg_read_83_b5(uint8_t pipe) {
     }
     if (pipe >= 0x30 && pipe <= 0x35) {
         uint8_t idx = (uint8_t)(pipe - 0x30);
-        if (!s_pipes[idx].active) { emit_nak(0xFF, 0x83, 0xB5, 0x03); return; }
+        if (!s_pipes[idx].active) { emit_report(r, sizeof(r)); return; }
         memcpy(&r[5], s_pipes[idx].rf_addr, 4);
         r[9] = 0x0A;
         emit_report(r, sizeof(r));
@@ -403,7 +408,7 @@ static void handle_reg_read_83_b5(uint8_t pipe) {
     }
     if (pipe >= 0x40 && pipe <= 0x45) {
         uint8_t idx = (uint8_t)(pipe - 0x40);
-        if (!s_pipes[idx].active) { emit_nak(0xFF, 0x83, 0xB5, 0x03); return; }
+        if (!s_pipes[idx].active) { emit_report(r, sizeof(r)); return; }
         uint8_t n = (uint8_t)strlen(s_pipes[idx].name);
         if (n > 14) n = 14;
         r[5] = n;

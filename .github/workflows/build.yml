@@ -21,6 +21,9 @@ jobs:
           submodules: true
           fetch-depth: 0   # tags for the version (git describe)
 
+      - name: Host tests (the protocol code)
+        run: sh tests/run.sh
+
       - name: Arm GNU toolchain
         uses: carlosperate/arm-none-eabi-gcc-action@v1
         with:

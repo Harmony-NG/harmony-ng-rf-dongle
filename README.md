@@ -55,7 +55,10 @@ make BOARD=nrf52840dongle                       # _build/nrf52840dongle/harmony-
 make BOARD=nrf52840dongle DEBUG_CMDS=1          # with the bring-up console commands
 ```
 
-CI builds the firmware on every push and attaches `harmony-ng-rf-dongle.hex` and the DFU package
+The protocol code (pairing, the pipe table, frames to and from the Hub) has host tests that need
+only a C compiler: `sh tests/run.sh`.
+
+CI runs them and builds the firmware on every push and attaches `harmony-ng-rf-dongle.hex` and the DFU package
 `harmony-ng-rf-dongle-dfu.zip` to the run.
 
 ## Releases

@@ -2,7 +2,7 @@
 
 Firmware for an **nRF52840 USB dongle** (Nordic PCA10059 or a compatible clone) that takes the place
 of the Harmony Hub's 2.4 GHz radio. With it, a Linux machine running
-[harmony-ng-linux](https://github.com/dwglazer/harmony-ng-linux) talks to Harmony RF remotes
+[harmony-ng-linux](https://github.com/Harmony-NG/harmony-ng-linux) talks to Harmony RF remotes
 (Harmony Elite, Companion) the way a Harmony Hub does: pairing, button presses, activity and
 config sync, and remote updates over the air.
 
@@ -91,7 +91,7 @@ Pairings survive a firmware update.
 
 ## Using it with Harmony-NG on Linux
 
-harmony-ng-linux ([dwglazer/harmony-ng-linux#16](https://github.com/dwglazer/harmony-ng-linux/pull/16)) installs a udev rule that links the dongle to `/dev/harmony-rf` and starts
+harmony-ng-linux ([Harmony-NG/harmony-ng-linux#16](https://github.com/Harmony-NG/harmony-ng-linux/pull/16)) installs a udev rule that links the dongle to `/dev/harmony-rf` and starts
 `hub_rf.service` with `RF_SPI_DEV=/dev/harmony-rf` (and `RF_PAIR_BUTTON_DEV=none`, as a PC has no
 Pair button). Pair a remote from the web UI or with
 `curl -X POST 'http://127.0.0.1:8092/api/rf/pair?slot=1'`, then start pairing on the remote.

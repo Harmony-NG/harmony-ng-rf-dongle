@@ -75,6 +75,9 @@ void rf_proto_tick(uint32_t now_ms);
 #define RF_BURST_AIR  62
 #define RF_BURST_POLL 0x4E
 #define RF_BURST_POLL_LEN 7
+/* Bit 6 of a frame's number: its 61 bytes are XORed with x = 0x5A, then x = 109 x + 89. The CC2544 loses
+ * some contents nearly every time; sent this way in every second round they arrive. The remote undoes it. */
+#define RF_BURST_MIXED 0x40
 typedef struct { uint32_t polls, sent, taken, dropped; } rf_burst_stats_t;
 bool    rf_burst_push(uint8_t slot, const uint8_t data[RF_BURST_DATA]); /* false: full, or another slot's turn */
 bool    rf_burst_offer(uint8_t pipe_idx, uint8_t out[32]);              /* radio interrupt: something waits */

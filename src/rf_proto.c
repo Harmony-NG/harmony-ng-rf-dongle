@@ -606,6 +606,7 @@ static volatile uint8_t  s_b_pipe;
 static uint32_t          s_b_list[BURST_WINDOW];
 static volatile uint8_t  s_b_n;
 static uint8_t           s_b_i;
+static bool              s_b_mixed;
 static uint32_t          s_b_seen_base, s_b_progress_ms;
 static rf_burst_stats_t  s_b_st;
 
@@ -634,6 +635,7 @@ uint8_t rf_burst_on_poll(uint8_t pipe_idx, const uint8_t *poll, uint8_t len) {
     s_b_n = s_b_i = 0;
     if (len != RF_BURST_POLL_LEN || poll[0] != 0x00 || poll[1] != RF_BURST_POLL || pipe_idx != s_b_pipe) return 0;
     s_b_st.polls++;
+    s_b_mixed = poll[6] & 1u;
     uint32_t left = s_b_head - s_b_base;
     uint32_t step = (poll[2] - s_b_base) & 63u;
     if (step > left) return 0; /* not of this ring */
@@ -654,6 +656,10 @@ bool rf_burst_next(uint8_t out[RF_BURST_AIR]) {
     uint32_t c = s_b_list[s_b_i++];
     out[0] = (uint8_t)((c & 63u) | (s_b_i == s_b_n ? 0x80u : 0u));
     memcpy(&out[1], s_burst[c % BURST_RING], RF_BURST_DATA);
+    if (s_b_mixed) {
+        out[0] |= RF_BURST_MIXED;
+        for (uint8_t i = 1, x = 0x5A; i < RF_BURST_AIR; i++, x = (uint8_t)(x * 109u + 89u)) out[i] ^= x;
+    }
     s_b_st.sent++;
     return true;
 }

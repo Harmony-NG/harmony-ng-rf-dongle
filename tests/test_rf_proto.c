@@ -82,16 +82,19 @@ static void test_burst(void) {
     assert(pushed == 48 && !rf_burst_push(3, d));
     assert(!rf_burst_offer(0, offer) && rf_burst_offer(1, offer));
     assert(offer[0] == 0x03 && offer[1] == 0x13 && offer[2] == RF_BURST_POLL && offer[3] == 0);
-    uint8_t poll[7] = { 0x00, RF_BURST_POLL, 0, 0, 0, 4, 1 };
+    uint8_t poll[7] = { 0x00, RF_BURST_POLL, 0, 0, 0, 4, 2 };
     assert(rf_burst_on_poll(0, poll, 7) == 0 && rf_burst_on_poll(1, poll, 6) == 0);
     assert(rf_burst_on_poll(1, poll, 7) == 4);
     for (unsigned i = 0; i < 4; i++) assert(rf_burst_next(air) && air[0] == (i | (i == 3 ? 0x80 : 0)) && air[1] == i);
     assert(!rf_burst_next(air));
-    /* 0 and 2 arrived: 1 first, then 3 on */
-    poll[2] = 1; poll[3] = 0x01;
+    /* 0 and 2 arrived: 1 first, then 3 on. An odd round: mixed */
+    poll[2] = 1; poll[3] = 0x01; poll[6] = 3;
     assert(rf_burst_on_poll(1, poll, 7) == 4);
     static const uint8_t want[4] = { 1, 3, 4, 5 };
-    for (unsigned i = 0; i < 4; i++) assert(rf_burst_next(air) && (air[0] & 63) == want[i] && air[1] == want[i]);
+    for (unsigned i = 0; i < 4; i++) {
+        assert(rf_burst_next(air) && (air[0] & 0x7F) == (want[i] | RF_BURST_MIXED));
+        assert((air[1] ^ 0x5A) == want[i] && (air[2] ^ 0xAB) == d[1] && (air[3] ^ 0x28) == d[2]);
+    }
     /* to the end, over the wrap of the number */
     for (unsigned next = 6, total = 48; next <= 200; ) {
         while (total < 200 && rf_burst_push(2, d)) d[0] = (uint8_t)(++total);

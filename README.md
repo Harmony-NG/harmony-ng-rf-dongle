@@ -128,7 +128,7 @@ never go on air.
 | `n` | toggle the frame log (every frame with pipe, length and bytes) |
 | `o` | open pairing for 30 s |
 | `u` | bootloader and retention registers |
-| `f[hex]` / `F` | enter the bootloader (GPREGRET / invalidate the app) |
+| `f` / `F` | enter the bootloader (reset pin through P0.19, PCA10059 / invalidate the app) |
 | `z ERASE` | erase all pairings |
 
 With `DEBUG_CMDS=1` there are also radio parameter, raw ACK payload (`Q`) and byte sweep (`W`)

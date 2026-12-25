@@ -9,6 +9,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <assert.h>
 #include <string.h>
 
 volatile uint32_t g_pair_rx_dt_us;
@@ -72,7 +73,46 @@ static bool zeros(const uint8_t *b, int from, int to) {
     return true;
 }
 
+/* Bursts: what a remote misses comes again, what it has does not, and the ring holds */
+static void test_burst(void) {
+    uint8_t d[RF_BURST_DATA] = { 0 }, air[RF_BURST_AIR], offer[32];
+    assert(!rf_burst_offer(1, offer));
+    unsigned pushed = 0;
+    for (; rf_burst_push(2, d); pushed++) d[0] = (uint8_t)(pushed + 1u);
+    assert(pushed == 48 && !rf_burst_push(3, d));
+    assert(!rf_burst_offer(0, offer) && rf_burst_offer(1, offer));
+    assert(offer[0] == 0x03 && offer[1] == 0x13 && offer[2] == RF_BURST_POLL && offer[3] == 0);
+    uint8_t poll[6] = { 0x00, RF_BURST_POLL, 0, 0, 4, 1 };
+    assert(rf_burst_on_poll(0, poll, 6) == 0 && rf_burst_on_poll(1, poll, 5) == 0);
+    assert(rf_burst_on_poll(1, poll, 6) == 4);
+    for (unsigned i = 0; i < 4; i++) assert(rf_burst_next(air) && air[0] == (i | (i == 3 ? 0x80 : 0)) && air[1] == i);
+    assert(!rf_burst_next(air));
+    /* 0 and 2 arrived: 1 first, then 3 on */
+    poll[2] = 1; poll[3] = 0x01;
+    assert(rf_burst_on_poll(1, poll, 6) == 4);
+    static const uint8_t want[4] = { 1, 3, 4, 5 };
+    for (unsigned i = 0; i < 4; i++) assert(rf_burst_next(air) && (air[0] & 63) == want[i] && air[1] == want[i]);
+    /* to the end, over the wrap of the number */
+    for (unsigned next = 6, total = 48; next <= 200; ) {
+        while (total < 200 && rf_burst_push(2, d)) d[0] = (uint8_t)(++total);
+        poll[2] = next & 63; poll[3] = 0;
+        unsigned n = rf_burst_on_poll(1, poll, 6);
+        if (!n) { assert(next >= 200 || total == 200); break; }
+        while (rf_burst_next(air)) { assert((air[0] & 63) == (next & 63)); next++; }
+    }
+    poll[2] = 200 & 63;
+    rf_burst_on_poll(1, poll, 6);
+    assert(!rf_burst_offer(1, offer));
+    /* a remote that is gone: dropped after a second, so that the host does not wait for ever */
+    rf_proto_tick(1);
+    assert(rf_burst_push(1, d));
+    rf_proto_tick(2);
+    rf_proto_tick(1500);
+    assert(!rf_burst_offer(0, offer) && rf_burst_push(3, d));
+}
+
 int main(void) {
+    test_burst();
     rf_proto_init(tx, quiet_log);
     rf_proto_set_callbacks(NULL, bonds);
     const uint8_t hub[4] = { 0x83, 0x2C, 0x19, 0x55 };

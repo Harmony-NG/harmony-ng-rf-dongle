@@ -63,3 +63,20 @@ void rf_proto_on_ack_payload_sent(uint8_t pipe_idx, uint8_t count);
 
 /* Periodic tick (link-lost timeouts, pairing window expiry) */
 void rf_proto_tick(uint32_t now_ms);
+
+/*
+ * Bursts: large frames for one remote at a time, whose CC2544 has the burst loop (harmony-hub-control
+ * tools/cc2544). The remote's ordinary poll gets the offer 03 13 4E <n>; it then polls with
+ * 00 4E <next> <map> <room> <round>, and after the ACK up to <room> frames of 62 bytes follow without
+ * an ACK: [number, 6 bits; bit 7: last of the burst] [61 bytes]. next is the first number the remote
+ * misses, bit i of map says that next + 1 + i is there: what is missing goes out again.
+ */
+#define RF_BURST_DATA 61
+#define RF_BURST_AIR  62
+#define RF_BURST_POLL 0x4E
+typedef struct { uint32_t polls, sent, taken, dropped; } rf_burst_stats_t;
+bool    rf_burst_push(uint8_t slot, const uint8_t data[RF_BURST_DATA]); /* false: full, or another slot's turn */
+bool    rf_burst_offer(uint8_t pipe_idx, uint8_t out[32]);              /* radio interrupt: something waits */
+uint8_t rf_burst_on_poll(uint8_t pipe_idx, const uint8_t *poll, uint8_t len); /* frames that follow now */
+bool    rf_burst_next(uint8_t out[RF_BURST_AIR]);                       /* the next of them */
+void    rf_burst_get_stats(rf_burst_stats_t *out);

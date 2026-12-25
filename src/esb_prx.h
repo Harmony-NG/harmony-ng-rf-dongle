@@ -46,3 +46,4 @@ uint8_t esb_prx_get_last_rx(uint8_t *out, uint8_t max_len, uint8_t *pipe_out, ui
 /* host_idle: no report is waiting for USB */
 void esb_prx_poll(uint32_t now_ms, bool host_idle);
 void esb_prx_get_stats(esb_stats_t *out);
+void esb_prx_set_burst_gaps(uint16_t first_us, uint16_t gap_us);

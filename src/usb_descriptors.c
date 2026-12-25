@@ -78,6 +78,8 @@ enum {
     ITF_NUM_HID = 0,
     ITF_NUM_CDC,
     ITF_NUM_CDC_DATA,
+    ITF_NUM_BULK,
+    ITF_NUM_BULK_DATA,
     ITF_NUM_TOTAL
 };
 
@@ -86,13 +88,18 @@ enum {
 #define EPNUM_CDC_NOTIF   0x82
 #define EPNUM_CDC_OUT     0x03
 #define EPNUM_CDC_IN      0x83
-#define CONFIG_TOTAL_LEN  (TUD_CONFIG_DESC_LEN + TUD_HID_INOUT_DESC_LEN + TUD_CDC_DESC_LEN)
+#define EPNUM_BULK_NOTIF  0x84
+#define EPNUM_BULK_OUT    0x05
+#define EPNUM_BULK_IN     0x85
+#define CONFIG_TOTAL_LEN  (TUD_CONFIG_DESC_LEN + TUD_HID_INOUT_DESC_LEN + 2 * TUD_CDC_DESC_LEN)
 
 static uint8_t const desc_configuration[] = {
     TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL, 0, CONFIG_TOTAL_LEN, 0x00, 100),
     TUD_HID_INOUT_DESCRIPTOR(ITF_NUM_HID, 4, HID_ITF_PROTOCOL_NONE,
                              sizeof(desc_hid_report), EPNUM_HID_OUT, EPNUM_HID_IN, 64, 1),
     TUD_CDC_DESCRIPTOR(ITF_NUM_CDC, 5, EPNUM_CDC_NOTIF, 8, EPNUM_CDC_OUT, EPNUM_CDC_IN, 64),
+    /* large frames for a remote (rf_proto.h, bursts): records of 64 bytes, B5 <slot> <61 bytes> 00 */
+    TUD_CDC_DESCRIPTOR(ITF_NUM_BULK, 6, EPNUM_BULK_NOTIF, 8, EPNUM_BULK_OUT, EPNUM_BULK_IN, 64),
 };
 
 uint8_t const *tud_descriptor_configuration_cb(uint8_t index) {
@@ -107,6 +114,7 @@ static char const *string_desc_arr[] = {
     "HNG-RF-001",
     "Harmony-NG RF HID",
     "Harmony-NG Debug CDC",
+    "Harmony-NG RF Bulk",
 };
 
 static uint16_t _desc_str[32 + 1];

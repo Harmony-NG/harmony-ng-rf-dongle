@@ -11,8 +11,8 @@ static const uint8_t CH_TABLE[24] = {
     53, 56, 59, 62, 65, 68, 71, 74
 };
 
-static uint8_t g_rx_buf[48] __attribute__((aligned(4)));
-static uint8_t g_tx_buf[48] __attribute__((aligned(4)));
+static uint8_t g_rx_buf[72] __attribute__((aligned(4)));
+static uint8_t g_tx_buf[72] __attribute__((aligned(4)));
 
 static esb_stats_t s_st;
 /* Lock-free single-producer (RADIO_IRQHandler) / single-consumer (main) RX queue */
@@ -76,6 +76,13 @@ static volatile uint8_t s_ack_pipe = 0;
 static volatile bool s_ack_had_pay = false;
 static volatile uint8_t s_ack_sent_flag[RF_MAX_PIPES];
 
+/* A burst after the ACK of a burst poll (rf_proto.h). The remote's radio needs time to change from its
+ * poll to receiving, and less between two frames; both on top of the 40 us the transmitter starts in. */
+static volatile bool s_bursting = false;
+static bool     s_burst_follows = false;
+static uint8_t  s_burst_pid = 0;
+static uint16_t s_burst_first_us = 150, s_burst_gap_us = 0;
+
 /* Per-pipe ACK-payload retry cache (re-sent on duplicate PID+RXCRC) */
 static uint8_t  s_isr_last_pid[RF_MAX_PIPES];
 static uint16_t s_isr_last_crc[RF_MAX_PIPES];
@@ -116,6 +123,8 @@ static void ack_go(void) {
 
 static void start_rx(void) {
     s_txing_ack = false;
+    s_burst_follows = s_bursting = false;
+    NRF_TIMER3->TASKS_STOP = 1;
     NRF_RADIO->INTENCLR = 0xFFFFFFFFu;
     radio_disable_wait();
     NRF_RADIO->FREQUENCY = s_st.freq;
@@ -167,7 +176,7 @@ static void apply_radio_config(void) {
                        (RADIO_PCNF0_S1INCL_Include << RADIO_PCNF0_S1INCL_Pos) |
                        ((s_st.plen16 ? RADIO_PCNF0_PLEN_16bit : RADIO_PCNF0_PLEN_8bit) << RADIO_PCNF0_PLEN_Pos);
 
-    NRF_RADIO->PCNF1 = (36u << RADIO_PCNF1_MAXLEN_Pos) |
+    NRF_RADIO->PCNF1 = (RF_BURST_AIR << RADIO_PCNF1_MAXLEN_Pos) |
                        (0u  << RADIO_PCNF1_STATLEN_Pos) |
                        (4u  << RADIO_PCNF1_BALEN_Pos)   |
                        ((s_st.endian ? RADIO_PCNF1_ENDIAN_Big : RADIO_PCNF1_ENDIAN_Little) << RADIO_PCNF1_ENDIAN_Pos) |
@@ -349,6 +358,44 @@ void esb_prx_get_stats(esb_stats_t *out) {
     *out = s_st;
 }
 
+/* The next frame of the burst goes out after a pause; false: that was the last one */
+static bool burst_send(uint16_t pause_us) {
+    if (!rf_burst_next(&g_tx_buf[2])) return false;
+    g_tx_buf[0] = RF_BURST_AIR;
+    g_tx_buf[1] = (uint8_t)((++s_burst_pid & 3u) << 1 | 1u); /* PID, NO_ACK */
+    while (NRF_RADIO->STATE != RADIO_STATE_STATE_Disabled) {}
+    NRF_RADIO->MODECNF0 = (RADIO_MODECNF0_RU_Fast << RADIO_MODECNF0_RU_Pos);
+    NRF_RADIO->PACKETPTR = (uint32_t)g_tx_buf;
+    NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk | RADIO_SHORTS_END_DISABLE_Msk;
+    if (pause_us == 0) {
+        NRF_RADIO->TASKS_TXEN = 1;
+        return true;
+    }
+    NRF_TIMER3->TASKS_STOP = 1;
+    NRF_TIMER3->TASKS_CLEAR = 1;
+    NRF_TIMER3->PRESCALER = 4; /* 1 us */
+    NRF_TIMER3->BITMODE = TIMER_BITMODE_BITMODE_16Bit;
+    NRF_TIMER3->SHORTS = TIMER_SHORTS_COMPARE0_STOP_Msk;
+    NRF_TIMER3->EVENTS_COMPARE[0] = 0;
+    NRF_TIMER3->CC[0] = pause_us;
+    NRF_PPI->CH[0].EEP = (uint32_t)&NRF_TIMER3->EVENTS_COMPARE[0];
+    NRF_PPI->CH[0].TEP = (uint32_t)&NRF_RADIO->TASKS_TXEN;
+    NRF_PPI->CHENSET = 1u;
+    NRF_TIMER3->TASKS_START = 1;
+    return true;
+}
+
+static void burst_end(void) {
+    s_bursting = false;
+    while (NRF_RADIO->STATE != RADIO_STATE_STATE_Disabled) {}
+    NRF_RADIO->MODECNF0 = ((s_st.ru_fast ? RADIO_MODECNF0_RU_Fast : RADIO_MODECNF0_RU_Default) << RADIO_MODECNF0_RU_Pos);
+}
+
+void esb_prx_set_burst_gaps(uint16_t first_us, uint16_t gap_us) {
+    s_burst_first_us = first_us;
+    s_burst_gap_us = gap_us;
+}
+
 static void start_ack_tx_isr(uint8_t pipe_hw, uint8_t radio_pipe, uint8_t pid, uint16_t rxcrc) {
     bool is_retry = s_isr_last_valid[pipe_hw] &&
                     (s_isr_last_pid[pipe_hw] == pid) &&
@@ -358,6 +405,7 @@ static void start_ack_tx_isr(uint8_t pipe_hw, uint8_t radio_pipe, uint8_t pid, u
     s_isr_last_crc[pipe_hw]   = rxcrc;
 
     bool has_pay = false;
+    bool offer = false; /* of the radio's own, not a frame the host waits for */
     uint8_t pay_len = 0;
     if (is_retry && s_ack_cache_valid[pipe_hw]) {
         /* Exact retransmit: re-send the cached ACK payload */
@@ -369,7 +417,9 @@ static void start_ack_tx_isr(uint8_t pipe_hw, uint8_t radio_pipe, uint8_t pid, u
         s_ack_cache_valid[pipe_hw] = false;
         uint8_t pay[32];
         if (rf_proto_pop_ack_payload(pipe_hw, pay, &pay_len) ||
-            (s_st.pairing_open && rf_proto_pop_pairing_ack_newpipe(pay, &pay_len))) {
+            (s_st.pairing_open && rf_proto_pop_pairing_ack_newpipe(pay, &pay_len)) ||
+            (offer = !s_burst_follows && rf_burst_offer(pipe_hw, pay), offer)) {
+            if (offer) pay_len = 32;
             has_pay = true;
             memcpy(s_ack_cache[pipe_hw], pay, pay_len);
             s_ack_cache_len[pipe_hw] = pay_len;
@@ -383,7 +433,7 @@ static void start_ack_tx_isr(uint8_t pipe_hw, uint8_t radio_pipe, uint8_t pid, u
 
     s_txing_ack = true;
     s_ack_pipe = pipe_hw;
-    s_ack_had_pay = has_pay && !is_retry;
+    s_ack_had_pay = has_pay && !is_retry && !offer;
 
     NRF_RADIO->TXADDRESS = radio_pipe;
     NRF_RADIO->PACKETPTR = (uint32_t)g_tx_buf;
@@ -400,6 +450,18 @@ void RADIO_IRQHandler(void) {
     if (NRF_RADIO->EVENTS_END) {
         NRF_RADIO->EVENTS_END = 0;
         if (s_txing_ack) {
+            if (s_bursting || s_burst_follows) {
+                uint16_t pause = s_bursting ? s_burst_gap_us : s_burst_first_us;
+                if (s_burst_follows && s_ack_had_pay && s_ack_pipe < RF_MAX_PIPES) {
+                    s_st.tx_ack_ok++;
+                    s_ack_sent_flag[s_ack_pipe]++;
+                }
+                s_ack_had_pay = false;
+                s_burst_follows = false;
+                s_bursting = true;
+                if (burst_send(pause)) return;
+                burst_end();
+            }
             /* ACK TX just finished: switch straight back to RX */
             s_txing_ack = false;
             if (s_ack_had_pay) {
@@ -428,7 +490,8 @@ void RADIO_IRQHandler(void) {
 
         /* Enqueue packet metadata for main loop (never block ISR!) */
         uint8_t next = (uint8_t)((s_rxq_head + 1u) % RXQ_DEPTH);
-        if (next != s_rxq_tail) {
+        bool burst_poll = crc_ok && len == 6 && g_rx_buf[2] == 0x00 && g_rx_buf[3] == RF_BURST_POLL;
+        if (next != s_rxq_tail && !burst_poll) {
             esb_rx_item_t *it = &s_rxq[s_rxq_head];
             it->pipe_hw = pipe_hw;
             it->s1 = s1;
@@ -487,6 +550,7 @@ void RADIO_IRQHandler(void) {
                 s_locked = true;
                 s_st.hopping = false;
                 uint8_t pid = (uint8_t)((s1 >> 1) & 0x03u);
+                s_burst_follows = rf_burst_on_poll(hw_to_slot(pipe_hw), &g_rx_buf[2], len) != 0;
                 start_ack_tx_isr(hw_to_slot(pipe_hw), pipe_hw, pid, rxcrc);
                 return;
             }

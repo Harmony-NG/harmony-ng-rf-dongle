@@ -595,8 +595,84 @@ void rf_proto_on_radio_rx(uint8_t pipe_hw, uint8_t s1, const uint8_t *payload, u
     }
 }
 
+/* The ring: s_b_base = first frame the remote has not confirmed, s_b_head = next to fill (both count
+ * on; a frame's number on air is its count modulo 64). The main loop fills, the radio interrupt takes. */
+#define BURST_RING 48u /* below 64 - 16: the numbers in the ring stay clear without doubt */
+#define BURST_WINDOW 9u
+#define BURST_LOST_MS 1000u
+static uint8_t           s_burst[BURST_RING][RF_BURST_DATA];
+static volatile uint32_t s_b_base, s_b_head;
+static volatile uint8_t  s_b_pipe;
+static uint32_t          s_b_list[BURST_WINDOW];
+static uint8_t           s_b_n, s_b_i;
+static uint32_t          s_b_seen_base, s_b_progress_ms;
+static rf_burst_stats_t  s_b_st;
+
+bool rf_burst_push(uint8_t slot, const uint8_t data[RF_BURST_DATA]) {
+    uint32_t used = s_b_head - s_b_base;
+    if (slot < 1 || slot > RF_MAX_PIPES) return true; /* nobody's: dropped */
+    if (used >= BURST_RING || (used && s_b_pipe != slot - 1u)) return false;
+    s_b_pipe = (uint8_t)(slot - 1u);
+    memcpy(s_burst[s_b_head % BURST_RING], data, RF_BURST_DATA);
+    s_b_head++;
+    return true;
+}
+
+bool rf_burst_offer(uint8_t pipe_idx, uint8_t out[32]) {
+    if (s_b_head == s_b_base || pipe_idx != s_b_pipe) return false;
+    memset(out, 0, 32);
+    out[0] = 0x03;
+    out[1] = 0x13;
+    out[2] = RF_BURST_POLL;
+    out[3] = (uint8_t)(s_b_base & 63u);
+    out[31] = equad_csum(out, 31);
+    return true;
+}
+
+uint8_t rf_burst_on_poll(uint8_t pipe_idx, const uint8_t *poll, uint8_t len) {
+    s_b_n = s_b_i = 0;
+    if (len != 6 || poll[0] != 0x00 || poll[1] != RF_BURST_POLL || pipe_idx != s_b_pipe) return 0;
+    s_b_st.polls++;
+    uint32_t left = s_b_head - s_b_base;
+    uint32_t step = (poll[2] - s_b_base) & 63u;
+    if (step > left) return 0; /* not of this ring */
+    s_b_base += step;
+    s_b_st.taken += step;
+    left -= step;
+    uint8_t room = poll[4];
+    for (uint8_t k = 0; k < BURST_WINDOW && k < left && s_b_n < room; k++) {
+        if (k && (poll[3] >> (k - 1u) & 1u)) continue;
+        s_b_list[s_b_n++] = s_b_base + k;
+    }
+    return s_b_n;
+}
+
+bool rf_burst_next(uint8_t out[RF_BURST_AIR]) {
+    if (s_b_i >= s_b_n) return false;
+    uint32_t c = s_b_list[s_b_i++];
+    out[0] = (uint8_t)((c & 63u) | (s_b_i == s_b_n ? 0x80u : 0u));
+    memcpy(&out[1], s_burst[c % BURST_RING], RF_BURST_DATA);
+    s_b_st.sent++;
+    return true;
+}
+
+void rf_burst_get_stats(rf_burst_stats_t *out) { *out = s_b_st; }
+
+/* A remote that takes nothing for a second is gone: its frames go, so that the host's writes end */
+static void burst_tick(uint32_t now_ms) {
+    uint32_t base = s_b_base;
+    if (base != s_b_seen_base || base == s_b_head) {
+        s_b_seen_base = base;
+        s_b_progress_ms = now_ms;
+    } else if (now_ms - s_b_progress_ms > BURST_LOST_MS) {
+        s_b_st.dropped += s_b_head - base;
+        s_b_head = base;
+    }
+}
+
 void rf_proto_tick(uint32_t now_ms) {
     s_last_tick_ms = now_ms;
+    burst_tick(now_ms);
     if (s_pairing && s_pair_done_ms && (now_ms - s_pair_done_ms) >= 1500u) {
         pair_finish();
         return;

@@ -81,7 +81,7 @@ static volatile uint8_t s_ack_sent_flag[RF_MAX_PIPES];
 static volatile bool s_bursting = false;
 static bool     s_burst_follows = false;
 static uint8_t  s_burst_pid = 0;
-static uint16_t s_burst_first_us = 150, s_burst_gap_us = 0;
+static uint16_t s_burst_first_us = 270, s_burst_gap_us = 40;
 
 /* Per-pipe ACK-payload retry cache (re-sent on duplicate PID+RXCRC) */
 static uint8_t  s_isr_last_pid[RF_MAX_PIPES];
@@ -490,7 +490,7 @@ void RADIO_IRQHandler(void) {
 
         /* Enqueue packet metadata for main loop (never block ISR!) */
         uint8_t next = (uint8_t)((s_rxq_head + 1u) % RXQ_DEPTH);
-        bool burst_poll = crc_ok && len == 6 && g_rx_buf[2] == 0x00 && g_rx_buf[3] == RF_BURST_POLL;
+        bool burst_poll = crc_ok && len == RF_BURST_POLL_LEN && g_rx_buf[2] == 0x00 && g_rx_buf[3] == RF_BURST_POLL;
         if (next != s_rxq_tail && !burst_poll) {
             esb_rx_item_t *it = &s_rxq[s_rxq_head];
             it->pipe_hw = pipe_hw;

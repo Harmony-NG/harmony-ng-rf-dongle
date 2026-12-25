@@ -598,13 +598,14 @@ void rf_proto_on_radio_rx(uint8_t pipe_hw, uint8_t s1, const uint8_t *payload, u
 /* The ring: s_b_base = first frame the remote has not confirmed, s_b_head = next to fill (both count
  * on; a frame's number on air is its count modulo 64). The main loop fills, the radio interrupt takes. */
 #define BURST_RING 48u /* below 64 - 16: the numbers in the ring stay clear without doubt */
-#define BURST_WINDOW 9u
+#define BURST_WINDOW 17u
 #define BURST_LOST_MS 1000u
 static uint8_t           s_burst[BURST_RING][RF_BURST_DATA];
 static volatile uint32_t s_b_base, s_b_head;
 static volatile uint8_t  s_b_pipe;
 static uint32_t          s_b_list[BURST_WINDOW];
-static uint8_t           s_b_n, s_b_i;
+static volatile uint8_t  s_b_n;
+static uint8_t           s_b_i;
 static uint32_t          s_b_seen_base, s_b_progress_ms;
 static rf_burst_stats_t  s_b_st;
 
@@ -631,7 +632,7 @@ bool rf_burst_offer(uint8_t pipe_idx, uint8_t out[32]) {
 
 uint8_t rf_burst_on_poll(uint8_t pipe_idx, const uint8_t *poll, uint8_t len) {
     s_b_n = s_b_i = 0;
-    if (len != 6 || poll[0] != 0x00 || poll[1] != RF_BURST_POLL || pipe_idx != s_b_pipe) return 0;
+    if (len != RF_BURST_POLL_LEN || poll[0] != 0x00 || poll[1] != RF_BURST_POLL || pipe_idx != s_b_pipe) return 0;
     s_b_st.polls++;
     uint32_t left = s_b_head - s_b_base;
     uint32_t step = (poll[2] - s_b_base) & 63u;
@@ -639,9 +640,10 @@ uint8_t rf_burst_on_poll(uint8_t pipe_idx, const uint8_t *poll, uint8_t len) {
     s_b_base += step;
     s_b_st.taken += step;
     left -= step;
-    uint8_t room = poll[4];
+    uint8_t room = poll[5];
+    uint16_t map = (uint16_t)(poll[3] | poll[4] << 8);
     for (uint8_t k = 0; k < BURST_WINDOW && k < left && s_b_n < room; k++) {
-        if (k && (poll[3] >> (k - 1u) & 1u)) continue;
+        if (k && (map >> (k - 1u) & 1u)) continue;
         s_b_list[s_b_n++] = s_b_base + k;
     }
     return s_b_n;
@@ -666,7 +668,8 @@ static void burst_tick(uint32_t now_ms) {
         s_b_progress_ms = now_ms;
     } else if (now_ms - s_b_progress_ms > BURST_LOST_MS) {
         s_b_st.dropped += s_b_head - base;
-        s_b_head = base;
+        s_b_head = base; /* first: a poll in between then finds nothing, and the frames are not sent on */
+        s_b_n = 0;
     }
 }
 

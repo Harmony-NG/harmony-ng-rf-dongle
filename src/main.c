@@ -147,6 +147,13 @@ static void sweep_pump(void) {
 }
 #endif
 
+/* P0.19 is wired to the reset pin on the PCA10059: the bootloader stays in DFU after a pin reset, as
+ * after its button (it does not look at GPREGRET) */
+static void pin_reset(void) {
+    NRF_P0->OUTCLR = 1u << 19;
+    NRF_P0->DIRSET = 1u << 19;
+}
+
 #ifdef DONGLE_DEBUG
 static uint8_t s_gen_slot;
 static uint32_t s_gen_n, s_gen_i;
@@ -203,12 +210,9 @@ static void handle_cmd(char *line) {
                 (unsigned long)NRF_POWER->GPREGRET2);
         break;
     case 'f': {
-        /* P0.19 is wired to the reset pin on the PCA10059: the bootloader stays in DFU after a pin
-         * reset (as the reset button), and only then (GPREGRET is not used by it) */
         cdc_log("Rebooting to DFU...\r\n");
         { uint32_t t0 = tusb_time_millis_api(); while (tusb_time_millis_api() - t0 < 120u) tud_task(); }
-        NRF_P0->OUTCLR = 1u << 19;
-        NRF_P0->DIRSET = 1u << 19;
+        pin_reset();
         break;
     }
     case 'B': {
@@ -492,6 +496,12 @@ int main(void) {
         sweep_pump();
 #endif
         uint32_t now = tusb_time_millis_api();
+#ifdef DONGLE_DEBUG
+        /* a test firmware whose USB does not come up can be replaced without the button */
+        static bool was_mounted = false;
+        if (tud_mounted()) was_mounted = true;
+        if (!was_mounted && now > 30000u) pin_reset();
+#endif
         tud_task();
         poll_cdc();
         poll_bulk();

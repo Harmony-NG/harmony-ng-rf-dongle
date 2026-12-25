@@ -503,17 +503,18 @@ void RADIO_IRQHandler(void) {
     }
 }
 
-void esb_prx_poll(uint32_t now_ms) {
+void esb_prx_poll(uint32_t now_ms, bool host_idle) {
     s_isr_now_ms = now_ms;
 
-    /* Notify rf_proto of completed ACK-payload TXs */
-    for (uint8_t p = 0; p < RF_MAX_PIPES; p++) {
-        while (s_ack_sent_flag[p]) {
-            __disable_irq();
-            s_ack_sent_flag[p]--;
-            __enable_irq();
-            rf_proto_on_ack_payload_sent(p);
-        }
+    /* Notify rf_proto of completed ACK-payload TXs. USB takes one report per millisecond and the
+     * radio can send more frames than that: what was sent while reports wait goes into one. */
+    for (uint8_t p = 0; host_idle && p < RF_MAX_PIPES; p++) {
+        if (!s_ack_sent_flag[p]) continue;
+        __disable_irq();
+        uint8_t n = s_ack_sent_flag[p];
+        s_ack_sent_flag[p] = 0;
+        __enable_irq();
+        rf_proto_on_ack_payload_sent(p, n);
     }
 
     /* Drain received frames queued by RADIO_IRQHandler */

@@ -1,6 +1,7 @@
 #include "rf_proto.h"
 #include <string.h>
 
+#define RF_DOWN_LEN 28u /* a data frame without its slot */
 #define LINK_LOST_TIMEOUT_MS 10000u
 
 static rf_host_tx_cb_t       s_tx = NULL;
@@ -63,15 +64,17 @@ bool rf_proto_pop_ack_payload(uint8_t pipe_idx, uint8_t *out, uint8_t *out_len) 
     return true;
 }
 
-void rf_proto_on_ack_payload_sent(uint8_t pipe_idx) {
+void rf_proto_on_ack_payload_sent(uint8_t pipe_idx, uint8_t count) {
     if (pipe_idx >= RF_MAX_PIPES) return;
-    /* Emit CC2544 hardware TX status report: 20 <slot> 42 00 */
+    /* Emit CC2544 hardware TX status report: 20 <slot> 42 00, and the number of frames (a CC2544
+     * reports each one by itself) */
     uint8_t st[32];
     memset(st, 0, sizeof(st));
     st[0] = 0x20;
     st[1] = (uint8_t)(pipe_idx + 1u);
     st[2] = 0x42;
     st[3] = 0x00;
+    st[4] = count;
     emit_report(st, sizeof(st));
 }
 
@@ -419,6 +422,27 @@ static void handle_reg_read_83_b5(uint8_t pipe) {
     emit_nak(0xFF, 0x83, 0xB5, 0x03);
 }
 
+/* One data frame for a remote ([hdr] [msg] [flags] [payload:25]): its next ACK payload */
+static void queue_downlink(uint8_t slot, const uint8_t *frame, uint16_t len) {
+    /* On air a stock Hub sends [01] [12] [48] [hdr] [msg] [flags] [payload] in the ACK
+     * payload: the remote's CC2544 drops byte 0 and hands its host 20 <slot> 12 48 <hdr> ...
+     * Air types 0x10-0x12 from this host the remote's CC2544 keeps to itself (swept: every
+     * other type passes), so the dongle sends 0x13, which remote_ui takes as well.
+     * The uplink is 00 D2 <slot> <hdr> ... */
+    uint8_t air[32];
+    memset(air, 0, sizeof(air));
+    air[0] = 0x01;
+    air[1] = 0x13;
+    air[2] = 0x48;
+    memcpy(&air[3], frame, len > RF_DOWN_LEN ? RF_DOWN_LEN : len);
+    /* Last byte: checksum, all 32 bytes sum to 0 (as every frame on air: a remote's radio
+     * drops a payload without it) */
+    air[31] = equad_csum(air, 31);
+    if (!ackq_push((uint8_t)(slot - 1u), air, 32)) {
+        emit_nak(slot, 0x12, frame[1], 0x05); /* queue full */
+    }
+}
+
 void rf_proto_handle_host_report(const uint8_t *pkt, uint16_t len) {
     if (!pkt || len == 0) return;
     uint8_t rid = pkt[0];
@@ -503,6 +527,15 @@ void rf_proto_handle_host_report(const uint8_t *pkt, uint16_t len) {
         return;
     }
 
+    /* Report 0x13: two data frames for one slot */
+    if (rid == 0x13) {
+        if (len < 2u + 2u * RF_DOWN_LEN) return;
+        if (pkt[1] < 1 || pkt[1] > RF_MAX_PIPES) { emit_nak(pkt[1], 0x12, 0x00, 0x03); return; }
+        queue_downlink(pkt[1], &pkt[2], RF_DOWN_LEN);
+        queue_downlink(pkt[1], &pkt[2 + RF_DOWN_LEN], RF_DOWN_LEN);
+        return;
+    }
+
     /* Report 0x12: Hub Host-Mode Data Frame (30B) or 10B sync pulse */
     if (rid == 0x12) {
         if (len == 10 && pkt[2] == 0x00) {
@@ -512,24 +545,7 @@ void rf_proto_handle_host_report(const uint8_t *pkt, uint16_t len) {
         if (len >= 5) {
             uint8_t slot = pkt[1];
             if (slot < 1 || slot > RF_MAX_PIPES) { emit_nak(slot, 0x12, 0x00, 0x03); return; }
-            /* On air a stock Hub sends [01] [12] [48] [hdr] [msg] [flags] [payload] in the ACK
-             * payload: the remote's CC2544 drops byte 0 and hands its host 20 <slot> 12 48 <hdr> ...
-             * Air types 0x10-0x12 from this host the remote's CC2544 keeps to itself (swept: every
-             * other type passes), so the dongle sends 0x13, which remote_ui takes as well.
-             * The uplink is 00 D2 <slot> <hdr> ... */
-            uint8_t air[32];
-            memset(air, 0, sizeof(air));
-            air[0] = 0x01;
-            air[1] = 0x13;
-            air[2] = 0x48;
-            uint16_t copy_len = (len - 2u > 28u) ? 28u : (uint16_t)(len - 2u);
-            memcpy(&air[3], &pkt[2], copy_len);
-            /* Last byte: checksum, all 32 bytes sum to 0 (as every frame on air: a remote's radio
-             * drops a payload without it) */
-            air[31] = equad_csum(air, 31);
-            if (!ackq_push((uint8_t)(slot - 1u), air, 32)) {
-                emit_nak(slot, 0x12, pkt[3], 0x05); /* queue full */
-            }
+            queue_downlink(slot, &pkt[2], (uint16_t)(len - 2u));
         }
     }
 }

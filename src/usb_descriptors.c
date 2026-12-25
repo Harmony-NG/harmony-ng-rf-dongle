@@ -11,6 +11,9 @@
  *   Report ID 0x11: 20 bytes total (1B ID + 19B body) - HID++ Long / Pipe table
  *   Report ID 0x12: 30 bytes total (1B ID + 29B body) - Hub Host-Mode Data Frame
  *   Report ID 0x20: 32 bytes total (1B ID + 31B body) - Power Mode / Device Frame
+ * and one more, which hub_rf uses when this descriptor has it:
+ *   Report ID 0x13: 58 bytes total (1B ID + 57B body), host to dongle only - two data frames of one
+ *   slot. An interrupt endpoint takes one report per millisecond; the radio is faster than that.
  *
  * Linux /dev/hidrawN preserves exact report ID + body per read()/write(), matching
  * cc2544.ko /dev/rfspi byte-for-byte with zero hub_rf changes.
@@ -39,6 +42,10 @@ static uint8_t const desc_hid_report[] = {
     0x85, 0x20,
     0x09, 0x20, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x1F, 0x81, 0x02,
     0x09, 0x20, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x1F, 0x91, 0x02,
+
+    /* Report 0x13: 57-byte payload (58B with ID), output only */
+    0x85, 0x13,
+    0x09, 0x13, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x39, 0x91, 0x02,
 
     0xC0                    /* End Collection */
 };

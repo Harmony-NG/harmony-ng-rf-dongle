@@ -18,8 +18,8 @@ static int failed;
 #define CHECK(c, what) do { if (c) printf("  PASS %s\n", what); else { printf("  FAIL %s (line %d)\n", what, __LINE__); failed++; } } while (0)
 
 /* the reports sent to the Hub */
-static uint8_t s_rep[32][32];
-static uint16_t s_rep_len[32];
+static uint8_t s_rep[40][32];
+static uint16_t s_rep_len[40];
 static int s_nrep;
 static void tx(const uint8_t *r, uint16_t len) {
     if (s_nrep < 32) {
@@ -166,6 +166,27 @@ int main(void) {
     for (int i = 0; i < RF_ACKQ_DEPTH + 2; i++) host(frame, 30);
     while (rf_proto_pop_ack_payload(0, ack, &n)) queued++;
     CHECK(queued == RF_ACKQ_DEPTH - 1 && s_nrep == 3, "a full queue: the rest gets a NAK");
+
+    /* report 0x13: two data frames in one report, on air as two 0x12 ones */
+    uint8_t two[64] = { 0x13, 0x01, 0x61, 0x02, 0x03, 'a', [29] = 'b', [30] = 0x72, 0x04, 0x05, 'c', [57] = 'd' };
+    uint8_t one[30] = { 0x12, 0x01 }, want[2][32], got[32];
+    for (int i = 0; i < 2; i++) {
+        memcpy(&one[2], &two[2 + 28 * i], 28);
+        host(one, 30);
+        CHECK(rf_proto_pop_ack_payload(0, want[i], &n) && n == 32, "one frame by itself");
+    }
+    host(two, 64);
+    CHECK(rf_proto_pop_ack_payload(0, got, &n) && n == 32 && !memcmp(got, want[0], 32), "first frame of a pair");
+    CHECK(rf_proto_pop_ack_payload(0, got, &n) && n == 32 && !memcmp(got, want[1], 32), "second frame of a pair");
+    s_nrep = 0;
+    host(two, 57);
+    CHECK(!rf_proto_pop_ack_payload(0, got, &n), "a cut pair is ignored");
+    two[1] = 7;
+    host(two, 64);
+    CHECK(s_nrep == 1 && s_rep[0][2] == 0x8F, "a pair for no slot gets a NAK");
+    s_nrep = 0;
+    rf_proto_on_ack_payload_sent(0, 3);
+    CHECK(s_nrep == 1 && s_rep[0][2] == 0x42 && s_rep[0][3] == 0 && s_rep[0][4] == 3, "one report for three sent frames");
 
     /* an uplink frame from the remote */
     uint8_t up[32] = { 0x00, 0xD2, 0x01, 0x51, 0x05, 0x00, 'k' };

@@ -43,5 +43,6 @@ void esb_prx_toggle_passive(void);
 void esb_prx_tx_pairing_standalone(const uint8_t *pay, uint8_t len, uint8_t s1);
 void esb_prx_toggle_skipaddr(void);
 uint8_t esb_prx_get_last_rx(uint8_t *out, uint8_t max_len, uint8_t *pipe_out, uint8_t *crc_out, uint8_t *freq_out);
-void esb_prx_poll(uint32_t now_ms);
+/* host_idle: no report is waiting for USB */
+void esb_prx_poll(uint32_t now_ms, bool host_idle);
 void esb_prx_get_stats(esb_stats_t *out);

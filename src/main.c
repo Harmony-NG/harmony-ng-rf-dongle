@@ -67,10 +67,10 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id,
                            hid_report_type_t report_type,
                            uint8_t const *buffer, uint16_t bufsize) {
     (void)instance; (void)report_type;
-    uint8_t pkt[33];
+    uint8_t pkt[64];
     if (report_id != 0) {
         pkt[0] = report_id;
-        uint16_t n = (bufsize > 32) ? 32 : bufsize;
+        uint16_t n = (bufsize > sizeof(pkt) - 1u) ? (uint16_t)(sizeof(pkt) - 1u) : bufsize;
         memcpy(&pkt[1], buffer, n);
         rf_proto_handle_host_report(pkt, (uint16_t)(n + 1u));
     } else if (bufsize > 0) {
@@ -432,7 +432,7 @@ int main(void) {
         uint32_t now = tusb_time_millis_api();
         tud_task();
         poll_cdc();
-        esb_prx_poll(now);
+        esb_prx_poll(now, s_hidq_h == s_hidq_t);
         rf_proto_tick(now);
         hid_flush_tx();
 

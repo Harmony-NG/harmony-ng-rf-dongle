@@ -7,7 +7,7 @@
 bool rf_proto_take_addr_dirty(void);
 bool rf_proto_queue_raw(unsigned char slot, const unsigned char *data, unsigned char len);
 bool rf_proto_pop_pairing_ack_newpipe(unsigned char *out, unsigned char *out_len);
-#define RF_ACKQ_DEPTH 8
+#define RF_ACKQ_DEPTH 32
 #define RF_ACKQ_MAX_LEN 32
 
 typedef struct {
@@ -59,7 +59,7 @@ uint8_t rf_proto_build_rsp1(uint8_t out[22], uint8_t rand_id);
 
 /* Radio pulls next queued downlink frame for ACK payload (returns true if one was popped) */
 bool rf_proto_pop_ack_payload(uint8_t pipe_idx, uint8_t *out, uint8_t *out_len);
-void rf_proto_on_ack_payload_sent(uint8_t pipe_idx);
+void rf_proto_on_ack_payload_sent(uint8_t pipe_idx, uint8_t count);
 
 /* Periodic tick (link-lost timeouts, pairing window expiry) */
 void rf_proto_tick(uint32_t now_ms);

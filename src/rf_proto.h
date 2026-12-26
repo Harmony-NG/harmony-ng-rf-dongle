@@ -66,19 +66,22 @@ void rf_proto_tick(uint32_t now_ms);
 
 /*
  * Bursts: large frames for one remote at a time, whose CC2544 has the burst loop (harmony-hub-control
- * tools/cc2544). The remote's ordinary poll gets the offer 03 13 4E <n>; it then polls with
- * 00 4E <next> <map, 2 bytes> <room> <round>, and after the ACK up to <room> frames of 62 bytes follow without
+ * tools/cc2544). The remote's ordinary poll gets the offer 03 13 4E <n> <session>; it then polls with
+ * 00 4E <next> <map, 4 bytes> <room> <round>, and after the ACK up to <room> frames of 62 bytes follow without
  * an ACK: [number, 6 bits; bit 7: last of the burst] [61 bytes]. next is the first number the remote
- * misses, bit i of map says that next + 1 + i is there: what is missing goes out again.
+ * misses, bit i of map says that next + 1 + i is there: what is missing goes out again. A remote whose
+ * polls were interrupted goes on with what it has if the session is the same; another session (never 0)
+ * says that the numbers mean other frames now.
  */
 #define RF_BURST_DATA 61
 #define RF_BURST_AIR  62
 #define RF_BURST_POLL 0x4E
-#define RF_BURST_POLL_LEN 7
+#define RF_BURST_POLL_LEN 9
 /* Bit 6 of a frame's number: its 61 bytes are XORed with x = 0x5A, then x = 109 x + 89. The CC2544 loses
  * some contents nearly every time; sent this way in every second round they arrive. The remote undoes it. */
 #define RF_BURST_MIXED 0x40
 typedef struct { uint32_t polls, sent, taken, dropped; } rf_burst_stats_t;
+void    rf_burst_seed(uint8_t session);                                 /* at the start: a random number */
 bool    rf_burst_push(uint8_t slot, const uint8_t data[RF_BURST_DATA]); /* false: full, or another slot's turn */
 bool    rf_burst_offer(uint8_t pipe_idx, uint8_t out[32]);              /* radio interrupt: something waits */
 uint8_t rf_burst_on_poll(uint8_t pipe_idx, const uint8_t *poll, uint8_t len); /* frames that follow now */

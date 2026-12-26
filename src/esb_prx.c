@@ -80,8 +80,9 @@ static volatile uint8_t s_ack_sent_flag[RF_MAX_PIPES];
  * poll to receiving, and less between two frames; both on top of the 40 us the transmitter starts in. */
 static volatile bool s_bursting = false;
 static bool     s_burst_follows = false;
+static volatile uint32_t s_irq_ms;
 static uint8_t  s_burst_pid = 0;
-static uint16_t s_burst_first_us = 270, s_burst_gap_us = 40;
+static uint16_t s_burst_first_us = 300, s_burst_gap_us = 40;
 
 /* Per-pipe ACK-payload retry cache (re-sent on duplicate PID+RXCRC) */
 static uint8_t  s_isr_last_pid[RF_MAX_PIPES];
@@ -230,6 +231,11 @@ static void apply_radio_config(void) {
 }
 
 void esb_prx_init(void) {
+    NRF_RNG->EVENTS_VALRDY = 0;
+    NRF_RNG->TASKS_START = 1;
+    while (!NRF_RNG->EVENTS_VALRDY) {}
+    NRF_RNG->TASKS_STOP = 1;
+    rf_burst_seed((uint8_t)NRF_RNG->VALUE);
     CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
     DWT->CYCCNT = 0;
     DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
@@ -385,6 +391,9 @@ static bool burst_send(uint16_t pause_us) {
     return true;
 }
 
+/* A transmission that began and never ended: the receiver starts again, else the link is lost */
+#define TX_STUCK_MS 20u
+
 static void burst_end(void) {
     s_bursting = false;
     while (NRF_RADIO->STATE != RADIO_STATE_STATE_Disabled) {}
@@ -420,6 +429,7 @@ static void start_ack_tx_isr(uint8_t pipe_hw, uint8_t radio_pipe, uint8_t pid, u
             (s_st.pairing_open && rf_proto_pop_pairing_ack_newpipe(pay, &pay_len)) ||
             (offer = !s_burst_follows && rf_burst_offer(pipe_hw, pay), offer)) {
             if (offer) pay_len = 32;
+            else s_burst_follows = false; /* the remote reads this frame, and polls for the burst again */
             has_pay = true;
             memcpy(s_ack_cache[pipe_hw], pay, pay_len);
             s_ack_cache_len[pipe_hw] = pay_len;
@@ -442,6 +452,7 @@ static void start_ack_tx_isr(uint8_t pipe_hw, uint8_t radio_pipe, uint8_t pid, u
 }
 
 void RADIO_IRQHandler(void) {
+    s_irq_ms = s_isr_now_ms;
     if (NRF_RADIO->EVENTS_ADDRESS) {
         NRF_RADIO->EVENTS_ADDRESS = 0;
         if (!s_txing_ack) s_st.addr_hits++;
@@ -569,6 +580,14 @@ void RADIO_IRQHandler(void) {
 
 void esb_prx_poll(uint32_t now_ms, bool host_idle) {
     s_isr_now_ms = now_ms;
+
+    __disable_irq();
+    if (s_txing_ack && now_ms - s_irq_ms > TX_STUCK_MS) {
+        s_st.tx_stuck++;
+        s_irq_ms = now_ms;
+        start_rx();
+    }
+    __enable_irq();
 
     /* Notify rf_proto of completed ACK-payload TXs. USB takes one report per millisecond and the
      * radio can send more frames than that: what was sent while reports wait goes into one. */

@@ -7,6 +7,7 @@ typedef struct {
     uint32_t rx_crc_ok;
     uint32_t rx_crc_err;
     uint32_t tx_ack_ok;
+    uint32_t tx_stuck; /* transmissions that never ended */
     uint32_t addr_hits;
     uint8_t  freq;
     bool     hopping;

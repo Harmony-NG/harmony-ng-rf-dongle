@@ -224,7 +224,9 @@ static void handle_cmd(char *line) {
         }
         rf_burst_stats_t b;
         rf_burst_get_stats(&b);
-        cdc_log("BURST polls=%lu sent=%lu taken=%lu dropped=%lu ms=%lu\r\n", (unsigned long)b.polls,
+        esb_stats_t st;
+        esb_prx_get_stats(&st);
+        cdc_log("BURST stuck=%lu polls=%lu sent=%lu taken=%lu dropped=%lu ms=%lu\r\n", (unsigned long)st.tx_stuck, (unsigned long)b.polls,
                 (unsigned long)b.sent, (unsigned long)b.taken, (unsigned long)b.dropped,
                 (unsigned long)tusb_time_millis_api());
         break;
@@ -295,6 +297,11 @@ static void handle_cmd(char *line) {
         cdc_log("skipaddr=%u\r\n", st.skipaddr);
         break;
     }
+    case 'P':
+        /* P<TXPOWER register, signed dBm> until the next change of the radio's settings */
+        NRF_RADIO->TXPOWER = (uint8_t)(int8_t)atoi(line + 1);
+        cdc_log("txpower=%d\r\n", (int)(int8_t)NRF_RADIO->TXPOWER);
+        break;
     case 'Q': {
         /* Q<slot> <hex bytes>: queue raw bytes as the slot's next ACK payload (debug) */
         char *q = NULL;
@@ -443,11 +450,15 @@ static void poll_bulk(void) {
 }
 
 #ifdef DONGLE_DEBUG
-/* G<slot> <count>: numbered test frames without the host, 60 .. <count:32> */
+/* G<slot> <count>: numbered test frames without the host: 00 <number, 4 bytes> <noise from the number> */
 static void poll_gen(void) {
     while (s_gen_i < s_gen_n) {
         uint8_t d[RF_BURST_DATA];
-        for (uint8_t k = 0; k < sizeof(d); k++) d[k] = (uint8_t)(s_gen_i * 7u + k);
+        uint32_t x = s_gen_i * 2654435761u + 1u;
+        for (uint8_t k = 0; k < sizeof(d); k++) {
+            x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+            d[k] = (uint8_t)x;
+        }
         d[0] = 0x00;
         memcpy(&d[1], &s_gen_i, 4);
         if (!rf_burst_push(s_gen_slot, d)) return;

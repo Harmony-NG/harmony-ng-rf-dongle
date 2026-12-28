@@ -76,10 +76,21 @@ builds).
 
 ## Flash
 
-1. Put the dongle in the bootloader: press its small side button (on clones it can sit inside
-   the case). The red LED pulses and `/dev/ttyACM0` appears as `1915:521f`.
-   From the running firmware the console commands `f` and `F` try to enter the bootloader
-   without the button.
+1. Put the dongle in the bootloader (`1915:521f`, pulsing red LED, `/dev/ttyACM0`):
+   - **Button:** press the small side button (on clones it can sit inside the case).
+   - **Software (from running firmware):** send `f\r\n` over the CDC console (115200 8N1) to pulse
+     the PCA10059 reset pin via `P0.19` and enter Nordic's Open DFU bootloader without touching
+     the dongle:
+
+     ```sh
+     stty -F /dev/ttyACM0 115200 raw -echo && printf 'f\r\n' > /dev/ttyACM0
+     ```
+
+     Wait a couple of seconds until USB ID `1915:521f` appears as `/dev/ttyACM0`. If a clone's
+     bootloader does not enter DFU on a pin reset, `F\r\n` invalidates the application header
+     (zeros the initial stack pointer at `0x00001000`) and calls `NVIC_SystemReset()`, forcing
+     the bootloader to stay in DFU mode until you flash a new package. (Use `f` first; only use
+     `F` as a fallback because it clears the app until DFU completes.)
 2. Take the DFU package from the latest release (or make it from your build) and flash it:
 
 ```sh
@@ -128,7 +139,7 @@ never go on air.
 | `n` | toggle the frame log (every frame with pipe, length and bytes) |
 | `o` | open pairing for 30 s |
 | `u` | bootloader and retention registers |
-| `f[hex]` / `F` | enter the bootloader (GPREGRET / invalidate the app) |
+| `f` / `F` | enter the bootloader (reset pin through P0.19, PCA10059 / invalidate the app) |
 | `z ERASE` | erase all pairings |
 
 With `DEBUG_CMDS=1` there are also radio parameter, raw ACK payload (`Q`) and byte sweep (`W`)

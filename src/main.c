@@ -67,10 +67,10 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id,
                            hid_report_type_t report_type,
                            uint8_t const *buffer, uint16_t bufsize) {
     (void)instance; (void)report_type;
-    uint8_t pkt[33];
+    uint8_t pkt[64];
     if (report_id != 0) {
         pkt[0] = report_id;
-        uint16_t n = (bufsize > 32) ? 32 : bufsize;
+        uint16_t n = (bufsize > sizeof(pkt) - 1u) ? (uint16_t)(sizeof(pkt) - 1u) : bufsize;
         memcpy(&pkt[1], buffer, n);
         rf_proto_handle_host_report(pkt, (uint16_t)(n + 1u));
     } else if (bufsize > 0) {
@@ -147,6 +147,18 @@ static void sweep_pump(void) {
 }
 #endif
 
+/* P0.19 is wired to the reset pin on the PCA10059: the bootloader stays in DFU after a pin reset, as
+ * after its button (it does not look at GPREGRET) */
+static void pin_reset(void) {
+    NRF_P0->OUTCLR = 1u << 19;
+    NRF_P0->DIRSET = 1u << 19;
+}
+
+#ifdef DONGLE_DEBUG
+static uint8_t s_gen_slot;
+static uint32_t s_gen_n, s_gen_i;
+#endif
+
 static void handle_cmd(char *line) {
     while (*line == ' ' || *line == '\t') line++;
     if (!*line) return;
@@ -198,11 +210,23 @@ static void handle_cmd(char *line) {
                 (unsigned long)NRF_POWER->GPREGRET2);
         break;
     case 'f': {
-        uint8_t val = (line[1] != '\0') ? (uint8_t)strtoul(line + 1, NULL, 16) : 0xB1u;
-        cdc_log("Rebooting to DFU (GPREGRET=0x%02X)...\r\n", val);
+        cdc_log("Rebooting to DFU...\r\n");
         { uint32_t t0 = tusb_time_millis_api(); while (tusb_time_millis_api() - t0 < 120u) tud_task(); }
-        NRF_POWER->GPREGRET = val;
-        NVIC_SystemReset();
+        pin_reset();
+        break;
+    }
+    case 'B': {
+        /* B: burst counters; B<first us> <gap us>: pauses before the frames of a burst */
+        char *mid, *end;
+        unsigned long first = strtoul(line + 1, &mid, 10), gap = strtoul(mid, &end, 10);
+        if (mid != line + 1 && end != mid) esb_prx_set_burst_gaps((uint16_t)first, (uint16_t)gap); /* both given */
+        rf_burst_stats_t b;
+        rf_burst_get_stats(&b);
+        esb_stats_t st;
+        esb_prx_get_stats(&st);
+        cdc_log("BURST stuck=%lu polls=%lu sent=%lu taken=%lu dropped=%lu ms=%lu\r\n", (unsigned long)st.tx_stuck, (unsigned long)b.polls,
+                (unsigned long)b.sent, (unsigned long)b.taken, (unsigned long)b.dropped,
+                (unsigned long)tusb_time_millis_api());
         break;
     }
     case 'F': {
@@ -271,6 +295,11 @@ static void handle_cmd(char *line) {
         cdc_log("skipaddr=%u\r\n", st.skipaddr);
         break;
     }
+    case 'P':
+        /* P<TXPOWER register, signed dBm> until the next change of the radio's settings */
+        NRF_RADIO->TXPOWER = (uint8_t)(int8_t)atoi(line + 1);
+        cdc_log("txpower=%d\r\n", (int)(int8_t)NRF_RADIO->TXPOWER);
+        break;
     case 'Q': {
         /* Q<slot> <hex bytes>: queue raw bytes as the slot's next ACK payload (debug) */
         char *q = NULL;
@@ -360,6 +389,15 @@ static void handle_cmd(char *line) {
         break;
     }
 #endif
+#ifdef DONGLE_DEBUG
+    case 'G': {
+        char *end = NULL;
+        s_gen_slot = (uint8_t)strtoul(line + 1, &end, 10);
+        s_gen_i = 0;
+        s_gen_n = strtoul(end, NULL, 10);
+        break;
+    }
+#endif
     case 'v':
         cdc_log("harmony-ng-rf-dongle %s%s\r\n", FW_VERSION,
 #ifdef DONGLE_DEBUG
@@ -382,13 +420,50 @@ static void handle_cmd(char *line) {
         cdc_log("BONDS: erased\r\n");
         break;
     default:
-        cdc_log("cmds: v(version) s(status) c<ch> h(hop) p(last rx) l(pipes) o(open pairing 30 s) n(sniff log) u(boot info) f[hex](dfu) F(dfu) z ERASE(erase pairings)\r\n");
+        cdc_log("cmds: v(version) s(status) c<ch> h(hop) p(last rx) l(pipes) o(open pairing 30 s) n(sniff log) u(boot info) f(dfu) B[first gap](bursts) F(dfu) z ERASE(erase pairings)\r\n");
 #ifdef DONGLE_DEBUG
         cdc_log("debug: e<0|1> b r t w d<us> k j<n> H<hub> a i<us> x<pipe> <pfx> m q<0..5> y Q<slot> <hex> W<len> <pos> <type>\r\n");
 #endif
         break;
     }
 }
+
+/* Large frames from the host's bulk channel. What finds no room stays in USB: the host's write waits */
+static void poll_bulk(void) {
+    static uint8_t rec[64];
+    static bool held = false;
+    for (int i = 0; i < 16; i++) {
+        if (!held) {
+            if (tud_cdc_n_available(1) < sizeof(rec)) return;
+            uint8_t first;
+            if (tud_cdc_n_peek(1, &first) && first != 0xB5u) { /* not the start of a record */
+                tud_cdc_n_read(1, rec, 1);
+                continue;
+            }
+            tud_cdc_n_read(1, rec, sizeof(rec));
+        }
+        held = !rf_burst_push(rec[1], &rec[2]);
+        if (held) return;
+    }
+}
+
+#ifdef DONGLE_DEBUG
+/* G<slot> <count>: numbered test frames without the host: 00 <number, 4 bytes> <noise from the number> */
+static void poll_gen(void) {
+    while (s_gen_i < s_gen_n) {
+        uint8_t d[RF_BURST_DATA];
+        uint32_t x = s_gen_i * 2654435761u + 1u;
+        for (uint8_t k = 0; k < sizeof(d); k++) {
+            x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+            d[k] = (uint8_t)x;
+        }
+        d[0] = 0x00;
+        memcpy(&d[1], &s_gen_i, 4);
+        if (!rf_burst_push(s_gen_slot, d)) return;
+        s_gen_i++;
+    }
+}
+#endif
 
 static char g_cmd_buf[128];
 static uint8_t g_cmd_len = 0;
@@ -430,9 +505,19 @@ int main(void) {
         sweep_pump();
 #endif
         uint32_t now = tusb_time_millis_api();
+#ifdef DONGLE_DEBUG
+        /* a test firmware whose USB does not come up can be replaced without the button */
+        static bool was_mounted = false;
+        if (tud_mounted()) was_mounted = true;
+        if (!was_mounted && now > 30000u) pin_reset();
+#endif
         tud_task();
         poll_cdc();
-        esb_prx_poll(now);
+        poll_bulk();
+#ifdef DONGLE_DEBUG
+        poll_gen();
+#endif
+        esb_prx_poll(now, s_hidq_h == s_hidq_t);
         rf_proto_tick(now);
         hid_flush_tx();
 

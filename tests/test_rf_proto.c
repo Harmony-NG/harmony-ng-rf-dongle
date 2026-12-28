@@ -9,6 +9,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <assert.h>
 #include <string.h>
 
 volatile uint32_t g_pair_rx_dt_us;
@@ -18,8 +19,8 @@ static int failed;
 #define CHECK(c, what) do { if (c) printf("  PASS %s\n", what); else { printf("  FAIL %s (line %d)\n", what, __LINE__); failed++; } } while (0)
 
 /* the reports sent to the Hub */
-static uint8_t s_rep[32][32];
-static uint16_t s_rep_len[32];
+static uint8_t s_rep[40][32];
+static uint16_t s_rep_len[40];
 static int s_nrep;
 static void tx(const uint8_t *r, uint16_t len) {
     if (s_nrep < 32) {
@@ -72,7 +73,58 @@ static bool zeros(const uint8_t *b, int from, int to) {
     return true;
 }
 
+/* Bursts: what a remote misses comes again, what it has does not, and the ring holds */
+static void test_burst(void) {
+    uint8_t d[RF_BURST_DATA] = { 0 }, air[RF_BURST_AIR], offer[32];
+    assert(!rf_burst_offer(1, offer));
+    unsigned pushed = 0;
+    for (; rf_burst_push(2, d); pushed++) d[0] = (uint8_t)(pushed + 1u);
+    assert(pushed == 62 && !rf_burst_push(3, d));
+    assert(!rf_burst_offer(0, offer) && rf_burst_offer(1, offer));
+    assert(offer[0] == 0x03 && offer[1] == 0x13 && offer[2] == RF_BURST_POLL && offer[3] == 0);
+    uint8_t session = offer[4];
+    assert(session);
+    uint8_t poll[9] = { 0x00, RF_BURST_POLL, 0, 0, 0, 0, 0, 4, 2 };
+    assert(rf_burst_on_poll(0, poll, 9) == 0 && rf_burst_on_poll(1, poll, 7) == 0);
+    assert(rf_burst_on_poll(1, poll, 9) == 4);
+    for (unsigned i = 0; i < 4; i++) assert(rf_burst_next(air) && air[0] == (i | (i == 3 ? 0x80 : 0)) && air[1] == i);
+    assert(!rf_burst_next(air));
+    /* 0 and 2 arrived: 1 first, then 3 on. An odd round: mixed */
+    poll[2] = 1; poll[3] = 0x01; poll[8] = 3;
+    assert(rf_burst_on_poll(1, poll, 9) == 4);
+    static const uint8_t want[4] = { 1, 3, 4, 5 };
+    for (unsigned i = 0; i < 4; i++) {
+        assert(rf_burst_next(air) && (air[0] & 0x7F) == (want[i] | RF_BURST_MIXED));
+        assert((air[1] ^ 0x5A) == want[i] && (air[2] ^ 0xAB) == d[1] && (air[3] ^ 0x28) == d[2]);
+    }
+    /* the end of the map */
+    poll[3] = 0xFF; poll[4] = 0xFF; poll[5] = 0xFF; poll[6] = 0x1F; poll[7] = 33;
+    assert(rf_burst_on_poll(1, poll, 9) == 2);
+    poll[3] = poll[4] = poll[5] = poll[6] = 0;
+    assert(rf_burst_on_poll(1, poll, 9) == 31);
+    /* to the end, over the wrap of the number */
+    for (unsigned next = 6, total = 62; next <= 200; ) {
+        while (total < 200 && rf_burst_push(2, d)) d[0] = (uint8_t)(++total);
+        poll[2] = next & 63; poll[3] = 0;
+        unsigned n = rf_burst_on_poll(1, poll, 9);
+        if (!n) { assert(next >= 200 || total == 200); break; }
+        while (rf_burst_next(air)) { assert((air[0] & 63) == (next & 63)); next++; }
+    }
+    poll[2] = 200 & 63;
+    rf_burst_on_poll(1, poll, 9);
+    assert(!rf_burst_offer(1, offer));
+    /* a remote that is gone: dropped after a second, so that the host does not wait for ever */
+    rf_proto_tick(1);
+    assert(rf_burst_push(1, d));
+    rf_proto_tick(2);
+    rf_proto_tick(1500);
+    assert(!rf_burst_offer(0, offer) && rf_burst_push(3, d));
+    /* the same numbers, other frames: another session */
+    assert(rf_burst_offer(2, offer) && offer[4] && offer[4] != session);
+}
+
 int main(void) {
+    test_burst();
     rf_proto_init(tx, quiet_log);
     rf_proto_set_callbacks(NULL, bonds);
     const uint8_t hub[4] = { 0x83, 0x2C, 0x19, 0x55 };
@@ -166,6 +218,27 @@ int main(void) {
     for (int i = 0; i < RF_ACKQ_DEPTH + 2; i++) host(frame, 30);
     while (rf_proto_pop_ack_payload(0, ack, &n)) queued++;
     CHECK(queued == RF_ACKQ_DEPTH - 1 && s_nrep == 3, "a full queue: the rest gets a NAK");
+
+    /* report 0x13: two data frames in one report, on air as two 0x12 ones */
+    uint8_t two[64] = { 0x13, 0x01, 0x61, 0x02, 0x03, 'a', [29] = 'b', [30] = 0x72, 0x04, 0x05, 'c', [57] = 'd' };
+    uint8_t one[30] = { 0x12, 0x01 }, want[2][32], got[32];
+    for (int i = 0; i < 2; i++) {
+        memcpy(&one[2], &two[2 + 28 * i], 28);
+        host(one, 30);
+        CHECK(rf_proto_pop_ack_payload(0, want[i], &n) && n == 32, "one frame by itself");
+    }
+    host(two, 64);
+    CHECK(rf_proto_pop_ack_payload(0, got, &n) && n == 32 && !memcmp(got, want[0], 32), "first frame of a pair");
+    CHECK(rf_proto_pop_ack_payload(0, got, &n) && n == 32 && !memcmp(got, want[1], 32), "second frame of a pair");
+    s_nrep = 0;
+    host(two, 57);
+    CHECK(!rf_proto_pop_ack_payload(0, got, &n), "a cut pair is ignored");
+    two[1] = 7;
+    host(two, 64);
+    CHECK(s_nrep == 1 && s_rep[0][2] == 0x8F, "a pair for no slot gets a NAK");
+    s_nrep = 0;
+    rf_proto_on_ack_payload_sent(0, 3);
+    CHECK(s_nrep == 1 && s_rep[0][2] == 0x42 && s_rep[0][3] == 0 && s_rep[0][4] == 3, "one report for three sent frames");
 
     /* an uplink frame from the remote */
     uint8_t up[32] = { 0x00, 0xD2, 0x01, 0x51, 0x05, 0x00, 'k' };

@@ -121,6 +121,11 @@ static void test_burst(void) {
     assert(!rf_burst_offer(0, offer) && rf_burst_push(3, d));
     /* the same numbers, other frames: another session */
     assert(rf_burst_offer(2, offer) && offer[4] && offer[4] != session);
+    /* frames that come straight after a drop get their own second */
+    rf_proto_tick(1501);
+    assert(rf_burst_offer(2, offer));
+    rf_proto_tick(2501);
+    assert(!rf_burst_offer(2, offer));
 }
 
 int main(void) {

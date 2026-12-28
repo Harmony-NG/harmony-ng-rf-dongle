@@ -692,6 +692,7 @@ static void burst_tick(uint32_t now_ms) {
         rf_burst_seed((uint8_t)(s_b_session + 1u));
         s_b_head = base;
         s_b_n = 0;
+        s_b_progress_ms = now_ms; /* what comes next gets its own second */
     }
     IRQ_ON();
 }

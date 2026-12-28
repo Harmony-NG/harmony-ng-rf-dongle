@@ -648,7 +648,7 @@ uint8_t rf_burst_on_poll(uint8_t pipe_idx, const uint8_t *poll, uint8_t len) {
     s_b_st.taken += step;
     left -= step;
     uint8_t room = poll[7];
-    uint32_t map = poll[3] | poll[4] << 8 | poll[5] << 16 | (uint32_t)poll[6] << 24;
+    uint32_t map = poll[3] | (uint32_t)poll[4] << 8 | (uint32_t)poll[5] << 16 | (uint32_t)poll[6] << 24;
     for (uint8_t k = 0; k < BURST_WINDOW && k < left && s_b_n < room; k++) {
         if (k && (map >> (k - 1u) & 1u)) continue;
         s_b_list[s_b_n++] = s_b_base + k;
@@ -671,8 +671,18 @@ bool rf_burst_next(uint8_t out[RF_BURST_AIR]) {
 
 void rf_burst_get_stats(rf_burst_stats_t *out) { *out = s_b_st; }
 
+/* Keeps the radio interrupt out (the host tests have none) */
+#ifdef __arm__
+#define IRQ_OFF() __asm volatile("cpsid i" ::: "memory")
+#define IRQ_ON()  __asm volatile("cpsie i" ::: "memory")
+#else
+#define IRQ_OFF() ((void)0)
+#define IRQ_ON()  ((void)0)
+#endif
+
 /* A remote that takes nothing for a second is gone: its frames go, so that the host's writes end */
 static void burst_tick(uint32_t now_ms) {
+    IRQ_OFF(); /* a poll must not move s_b_base between its read and the reset of s_b_head */
     uint32_t base = s_b_base;
     if (base != s_b_seen_base || base == s_b_head) {
         s_b_seen_base = base;
@@ -680,9 +690,10 @@ static void burst_tick(uint32_t now_ms) {
     } else if (now_ms - s_b_progress_ms > BURST_LOST_MS) {
         s_b_st.dropped += s_b_head - base;
         rf_burst_seed((uint8_t)(s_b_session + 1u));
-        s_b_head = base; /* first: a poll in between then finds nothing, and the frames are not sent on */
+        s_b_head = base;
         s_b_n = 0;
     }
+    IRQ_ON();
 }
 
 void rf_proto_tick(uint32_t now_ms) {

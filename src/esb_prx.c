@@ -74,7 +74,7 @@ static uint8_t  s_last_rx_freq = 0;
 static volatile bool s_txing_ack = false;
 static volatile uint8_t s_ack_pipe = 0;
 static volatile bool s_ack_had_pay = false;
-static volatile uint8_t s_ack_sent_flag[RF_MAX_PIPES];
+static volatile uint16_t s_ack_sent_flag[RF_MAX_PIPES];
 
 /* A burst after the ACK of a burst poll (rf_proto.h). The remote's radio needs time to change from its
  * poll to receiving, and less between two frames; both on top of the 40 us the transmitter starts in. */
@@ -122,12 +122,18 @@ static void ack_go(void) {
     NRF_RADIO->TASKS_TXEN = 1;
 }
 
+/* The configured ramp-up; a burst changes it to the fast one */
+static void set_ramp_up(void) {
+    NRF_RADIO->MODECNF0 = ((s_st.ru_fast ? RADIO_MODECNF0_RU_Fast : RADIO_MODECNF0_RU_Default) << RADIO_MODECNF0_RU_Pos);
+}
+
 static void start_rx(void) {
     s_txing_ack = false;
     s_burst_follows = s_bursting = false;
     NRF_TIMER3->TASKS_STOP = 1;
     NRF_RADIO->INTENCLR = 0xFFFFFFFFu;
     radio_disable_wait();
+    set_ramp_up(); /* a burst may have been cut off */
     NRF_RADIO->FREQUENCY = s_st.freq;
     NRF_RADIO->EVENTS_ADDRESS = 0;
     NRF_RADIO->EVENTS_END = 0;
@@ -167,7 +173,7 @@ static void apply_radio_config(void) {
     /* Verified Harmony PHY: 2 Mbps GFSK, whitening OFF, CRC-16/CCITT init 0xFFFF.
      * Use RU_Default (130 us ramp-up) to match nRF24L01+/CC2544 ESB TIFS RX window! */
     NRF_RADIO->MODE = (RADIO_MODE_MODE_Nrf_2Mbit << RADIO_MODE_MODE_Pos);
-    NRF_RADIO->MODECNF0 = ((s_st.ru_fast ? RADIO_MODECNF0_RU_Fast : RADIO_MODECNF0_RU_Default) << RADIO_MODECNF0_RU_Pos);
+    set_ramp_up();
     NRF_RADIO->TXPOWER = (RADIO_TXPOWER_TXPOWER_Pos4dBm << RADIO_TXPOWER_TXPOWER_Pos);
     NRF_RADIO->TIFS = s_st.tifs_us;
 
@@ -397,7 +403,7 @@ static bool burst_send(uint16_t pause_us) {
 static void burst_end(void) {
     s_bursting = false;
     while (NRF_RADIO->STATE != RADIO_STATE_STATE_Disabled) {}
-    NRF_RADIO->MODECNF0 = ((s_st.ru_fast ? RADIO_MODECNF0_RU_Fast : RADIO_MODECNF0_RU_Default) << RADIO_MODECNF0_RU_Pos);
+    set_ramp_up();
 }
 
 void esb_prx_set_burst_gaps(uint16_t first_us, uint16_t gap_us) {
@@ -417,7 +423,9 @@ static void start_ack_tx_isr(uint8_t pipe_hw, uint8_t radio_pipe, uint8_t pid, u
     bool offer = false; /* of the radio's own, not a frame the host waits for */
     uint8_t pay_len = 0;
     if (is_retry && s_ack_cache_valid[pipe_hw]) {
-        /* Exact retransmit: re-send the cached ACK payload */
+        /* Exact retransmit: re-send the cached ACK payload. The remote reads it, and polls for the
+         * burst again */
+        s_burst_follows = false;
         has_pay = true;
         pay_len = s_ack_cache_len[pipe_hw];
         memcpy(&g_tx_buf[2], s_ack_cache[pipe_hw], pay_len);
@@ -594,8 +602,8 @@ void esb_prx_poll(uint32_t now_ms, bool host_idle) {
     for (uint8_t p = 0; host_idle && p < RF_MAX_PIPES; p++) {
         if (!s_ack_sent_flag[p]) continue;
         __disable_irq();
-        uint8_t n = s_ack_sent_flag[p];
-        s_ack_sent_flag[p] = 0;
+        uint8_t n = s_ack_sent_flag[p] > 255u ? 255u : (uint8_t)s_ack_sent_flag[p]; /* the rest: next report */
+        s_ack_sent_flag[p] -= n;
         __enable_irq();
         rf_proto_on_ack_payload_sent(p, n);
     }

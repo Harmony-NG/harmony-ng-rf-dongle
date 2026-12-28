@@ -217,11 +217,9 @@ static void handle_cmd(char *line) {
     }
     case 'B': {
         /* B: burst counters; B<first us> <gap us>: pauses before the frames of a burst */
-        char *end = NULL;
-        if (line[1]) {
-            unsigned long first = strtoul(line + 1, &end, 10), gap = strtoul(end, NULL, 10);
-            esb_prx_set_burst_gaps((uint16_t)first, (uint16_t)gap);
-        }
+        char *mid, *end;
+        unsigned long first = strtoul(line + 1, &mid, 10), gap = strtoul(mid, &end, 10);
+        if (mid != line + 1 && end != mid) esb_prx_set_burst_gaps((uint16_t)first, (uint16_t)gap); /* both given */
         rf_burst_stats_t b;
         rf_burst_get_stats(&b);
         esb_stats_t st;

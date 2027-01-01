@@ -277,6 +277,35 @@ int main(void) {
     CHECK(!rf_proto_pop_pairing_ack(ack, &n), "a cut request 1: no answer");
     rf_proto_close_pairing();
 
+    /* frames for several remotes: in order, refused when full */
+    uint8_t mf[RF_BURST_AIR], mout[RF_BURST_AIR], mch = 0;
+    CHECK(!rf_mcast_next(&mch, mout), "no multicast frame at the start");
+    unsigned taken = 0;
+    for (unsigned i = 0; i < 3 * RF_MCAST_RING; i++) { /* round the ring's end */
+        memset(mf, (int)i, sizeof(mf));
+        CHECK(rf_mcast_push((uint8_t)(5 + i), mf), "room for a multicast frame");
+        if (i < RF_MCAST_RING - 1) continue;
+        if (i == RF_MCAST_RING - 1) CHECK(!rf_mcast_push(65, mf), "no room when full");
+        memset(mf, (int)taken, sizeof(mf));
+        CHECK(rf_mcast_next(&mch, mout) && mch == 5 + taken && !memcmp(mout, mf, sizeof(mf)), "multicast frames in order");
+        taken++;
+    }
+    for (; taken < 3 * RF_MCAST_RING; taken++) {
+        memset(mf, (int)taken, sizeof(mf));
+        CHECK(rf_mcast_next(&mch, mout) && mch == 5 + taken && !memcmp(mout, mf, sizeof(mf)), "the rest in order");
+    }
+    CHECK(!rf_mcast_next(&mch, mout), "no multicast frame at the end");
+    CHECK(rf_mcast_push(RF_MCAST_CH_MAX + 1, mf) && !rf_mcast_next(&mch, mout), "a bad channel: taken and dropped");
+    CHECK(rf_mcast_push(RF_MCAST_CH_MAX, mf) && rf_mcast_next(&mch, mout) && mch == RF_MCAST_CH_MAX, "the highest channel");
+
+    /* does a frame wait for a remote */
+    while (rf_proto_pop_ack_payload(1, ack, &n)) {}
+    CHECK(!rf_proto_ack_payload_waits(1), "no frame waits");
+    CHECK(rf_proto_queue_raw(2, (const uint8_t[]){ 0x42 }, 1) && rf_proto_ack_payload_waits(1), "a frame waits");
+    CHECK(!rf_proto_ack_payload_waits(2), "not for another remote");
+    CHECK(rf_proto_pop_ack_payload(1, ack, &n) && !rf_proto_ack_payload_waits(1), "taken: none waits");
+    CHECK(!rf_proto_ack_payload_waits(RF_MAX_PIPES) && !rf_proto_ack_payload_waits(0xFF), "no such pipe: none waits");
+
     if (failed) {
         printf("[-] rf_proto: %d check(s) failed\n", failed);
         return 1;

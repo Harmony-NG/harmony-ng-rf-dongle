@@ -30,6 +30,10 @@ jobs:
           release: '13.3.Rel1'
 
       - name: TinyUSB dependencies (nrfx, CMSIS)
+        env:   # on the self-hosted runner the clones get another owner, and git refuses them
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: safe.directory
+          GIT_CONFIG_VALUE_0: '*'
         run: python3 tinyusb/tools/get_deps.py nrf
 
       - name: Version

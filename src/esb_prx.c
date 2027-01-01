@@ -55,8 +55,7 @@ static volatile uint32_t s_isr_now_ms = 0;
 
 static volatile uint8_t  s_ch_idx = 0;
 static volatile uint32_t s_last_hop_ms = 0;
-static volatile uint32_t s_caller_ms = 0; /* the last frame of a remote */
-static volatile uint8_t s_caller = 0;     /* and its pipe */
+static volatile uint32_t s_caller_ms[RF_MAX_PIPES]; /* the last frame of each remote */
 static uint32_t s_dwell_ms = 40;
 static volatile bool     s_locked = false;
 /* Hopping chosen (not a fixed channel): a channel the remotes went silent on is let go again */
@@ -404,6 +403,7 @@ static bool burst_send(uint16_t pause_us) {
 
 /* A transmission that began and never ended: the receiver starts again, else the link is lost */
 #define TX_STUCK_MS 20u
+#define MCAST_TX_CYCLES 64000u /* the same for a multicast frame: 1 ms at 64 MHz, it takes 0.35 ms */
 
 static void burst_end(void) {
     s_bursting = false;
@@ -422,9 +422,12 @@ void esb_prx_send_mcast(void) {
     uint8_t ch;
     __disable_irq();
     /* a remote that polls for a waiting frame gets it first: it is not heard while this sends */
-    bool wanted = s_isr_now_ms - s_caller_ms < CALLER_MS && rf_proto_ack_payload_waits(s_caller);
-    if (!wanted && !s_st.pairing_open && !s_bursting && !s_burst_follows && !s_txing_ack && rf_mcast_next(&ch, &g_tx_buf[2])) {
-        s_last_hop_ms = s_isr_now_ms; /* remotes that listen are silent: stay where they will call */
+    bool wanted = false;
+    for (uint8_t p = 0; p < RF_MAX_PIPES; p++)
+        wanted |= s_isr_now_ms - s_caller_ms[p] < CALLER_MS && rf_proto_ack_payload_waits(p);
+    /* a pending interrupt: a frame just arrived, and its ACK goes first */
+    if (!wanted && !NVIC_GetPendingIRQ(RADIO_IRQn) && !s_st.passive && !s_st.pairing_open && !s_bursting && !s_burst_follows && !s_txing_ack && rf_mcast_next(&ch, &g_tx_buf[2])) {
+        if (s_locked) s_last_hop_ms = s_isr_now_ms; /* remotes that listen are silent: stay where they will call */
         radio_disable_wait();
         NRF_RADIO->FREQUENCY = ch;
         NRF_RADIO->TXADDRESS = 6u;
@@ -435,8 +438,13 @@ void esb_prx_send_mcast(void) {
         NRF_RADIO->EVENTS_END = 0;
         NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk | RADIO_SHORTS_END_DISABLE_Msk;
         NRF_RADIO->TASKS_TXEN = 1;
-        while (!NRF_RADIO->EVENTS_END) {}
-        NRF_RADIO->EVENTS_END = 0;
+        uint32_t t0 = DWT->CYCCNT;
+        while (!NRF_RADIO->EVENTS_END) {
+            if (DWT->CYCCNT - t0 > MCAST_TX_CYCLES) { /* never ended: start_rx() stops it */
+                s_st.tx_stuck++;
+                break;
+            }
+        }
         start_rx();
     }
     __enable_irq();
@@ -597,8 +605,7 @@ void RADIO_IRQHandler(void) {
                 return;
             } else if (hw_to_slot(pipe_hw) < RF_MAX_PIPES) {
                 s_last_hop_ms = s_isr_now_ms;
-                s_caller_ms = s_isr_now_ms;
-                s_caller = hw_to_slot(pipe_hw);
+                s_caller_ms[hw_to_slot(pipe_hw)] = s_isr_now_ms;
                 s_locked = true;
                 s_st.hopping = false;
                 uint8_t pid = (uint8_t)((s1 >> 1) & 0x03u);

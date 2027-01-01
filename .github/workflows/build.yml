@@ -15,11 +15,17 @@ permissions:
 jobs:
   firmware:
     runs-on: ${{ (github.event_name == 'pull_request' && github.actor == 'iranl' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'iranl') && 'self-hosted' || 'ubuntu-latest' }}
-    env:   # on the self-hosted runner the checkouts get another owner, and git refuses them
-      GIT_CONFIG_COUNT: 1
-      GIT_CONFIG_KEY_0: safe.directory
-      GIT_CONFIG_VALUE_0: '*'
     steps:
+      # there the checkouts get another owner, and git refuses them
+      - name: Git ownership (self-hosted runner only)
+        if: runner.environment == 'self-hosted'
+        run: |
+          {
+            echo "GIT_CONFIG_COUNT=1"
+            echo "GIT_CONFIG_KEY_0=safe.directory"
+            echo "GIT_CONFIG_VALUE_0=*"
+          } >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
         with:
           submodules: true

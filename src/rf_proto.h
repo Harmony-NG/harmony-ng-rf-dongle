@@ -95,5 +95,6 @@ void    rf_burst_get_stats(rf_burst_stats_t *out);
  */
 #define RF_MCAST_PREFIX 0xFEu
 #define RF_MCAST_RING   16u
-bool    rf_mcast_push(uint8_t channel, const uint8_t frame[RF_BURST_AIR]); /* false: full */
+#define RF_MCAST_CH_MAX 100u /* the radio's highest, 2500 MHz */
+bool    rf_mcast_push(uint8_t channel, const uint8_t frame[RF_BURST_AIR]); /* false: full; a bad channel is dropped */
 bool    rf_mcast_next(uint8_t *channel, uint8_t out[RF_BURST_AIR]);

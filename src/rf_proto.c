@@ -721,6 +721,7 @@ static volatile uint32_t s_mcast_head, s_mcast_tail;
 
 bool rf_mcast_push(uint8_t channel, const uint8_t frame[RF_BURST_AIR]) {
     uint32_t i = s_mcast_head % RF_MCAST_RING;
+    if (channel > RF_MCAST_CH_MAX) return true; /* dropped: false would make the host wait for ever */
     if (s_mcast_head - s_mcast_tail >= RF_MCAST_RING) return false;
     s_mcast_ch[i] = channel;
     memcpy(s_mcast_frames[i], frame, RF_BURST_AIR);

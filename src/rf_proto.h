@@ -59,6 +59,7 @@ uint8_t rf_proto_build_rsp1(uint8_t out[22], uint8_t rand_id);
 
 /* Radio pulls next queued downlink frame for ACK payload (returns true if one was popped) */
 bool rf_proto_pop_ack_payload(uint8_t pipe_idx, uint8_t *out, uint8_t *out_len);
+bool rf_proto_ack_payload_waits(uint8_t pipe_idx);
 void rf_proto_on_ack_payload_sent(uint8_t pipe_idx, uint8_t count);
 
 /* Periodic tick (link-lost timeouts, pairing window expiry) */

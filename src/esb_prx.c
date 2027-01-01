@@ -55,6 +55,8 @@ static volatile uint32_t s_isr_now_ms = 0;
 
 static volatile uint8_t  s_ch_idx = 0;
 static volatile uint32_t s_last_hop_ms = 0;
+static volatile uint32_t s_caller_ms = 0; /* the last frame of a remote */
+static volatile uint8_t s_caller = 0;     /* and its pipe */
 static uint32_t s_dwell_ms = 40;
 static volatile bool     s_locked = false;
 /* Hopping chosen (not a fixed channel): a channel the remotes went silent on is let go again */
@@ -398,6 +400,8 @@ static bool burst_send(uint16_t pause_us) {
     return true;
 }
 
+#define CALLER_MS 50u /* this long after its last frame a remote counts as polling */
+
 /* A transmission that began and never ended: the receiver starts again, else the link is lost */
 #define TX_STUCK_MS 20u
 
@@ -417,7 +421,10 @@ void esb_prx_set_burst_gaps(uint16_t first_us, uint16_t gap_us) {
 void esb_prx_send_mcast(void) {
     uint8_t ch;
     __disable_irq();
-    if (!s_st.pairing_open && !s_bursting && !s_burst_follows && !s_txing_ack && rf_mcast_next(&ch, &g_tx_buf[2])) {
+    /* a remote that polls for a waiting frame gets it first: it is not heard while this sends */
+    bool wanted = s_isr_now_ms - s_caller_ms < CALLER_MS && rf_proto_ack_payload_waits(s_caller);
+    if (!wanted && !s_st.pairing_open && !s_bursting && !s_burst_follows && !s_txing_ack && rf_mcast_next(&ch, &g_tx_buf[2])) {
+        s_last_hop_ms = s_isr_now_ms; /* remotes that listen are silent: stay where they will call */
         radio_disable_wait();
         NRF_RADIO->FREQUENCY = ch;
         NRF_RADIO->TXADDRESS = 6u;
@@ -590,6 +597,8 @@ void RADIO_IRQHandler(void) {
                 return;
             } else if (hw_to_slot(pipe_hw) < RF_MAX_PIPES) {
                 s_last_hop_ms = s_isr_now_ms;
+                s_caller_ms = s_isr_now_ms;
+                s_caller = hw_to_slot(pipe_hw);
                 s_locked = true;
                 s_st.hopping = false;
                 uint8_t pid = (uint8_t)((s1 >> 1) & 0x03u);

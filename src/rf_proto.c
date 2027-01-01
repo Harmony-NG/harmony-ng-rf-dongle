@@ -54,6 +54,10 @@ bool rf_proto_queue_raw(uint8_t slot, const uint8_t *data, uint8_t len) {
     return ackq_push((uint8_t)(slot - 1u), data, len);
 }
 
+bool rf_proto_ack_payload_waits(uint8_t pipe_idx) {
+    return pipe_idx < RF_MAX_PIPES && s_ackq_head[pipe_idx] != s_ackq_tail[pipe_idx];
+}
+
 bool rf_proto_pop_ack_payload(uint8_t pipe_idx, uint8_t *out, uint8_t *out_len) {
     if (pipe_idx >= RF_MAX_PIPES) return false;
     if (s_ackq_head[pipe_idx] == s_ackq_tail[pipe_idx]) return false;

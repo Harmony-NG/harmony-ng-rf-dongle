@@ -436,13 +436,13 @@ static void poll_bulk(void) {
         if (!held) {
             if (tud_cdc_n_available(1) < sizeof(rec)) return;
             uint8_t first;
-            if (tud_cdc_n_peek(1, &first) && first != 0xB5u) { /* not the start of a record */
+            if (tud_cdc_n_peek(1, &first) && first != 0xB5u && first != 0xB6u) { /* not the start of a record */
                 tud_cdc_n_read(1, rec, 1);
                 continue;
             }
             tud_cdc_n_read(1, rec, sizeof(rec));
         }
-        held = !rf_burst_push(rec[1], &rec[2]);
+        held = rec[0] == 0xB6u ? !rf_mcast_push(rec[1], &rec[2]) : !rf_burst_push(rec[1], &rec[2]);
         if (held) return;
     }
 }
@@ -518,6 +518,7 @@ int main(void) {
         poll_gen();
 #endif
         esb_prx_poll(now, s_hidq_h == s_hidq_t);
+        esb_prx_send_mcast();
         rf_proto_tick(now);
         hid_flush_tx();
 

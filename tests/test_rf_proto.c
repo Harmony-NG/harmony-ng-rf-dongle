@@ -277,6 +277,18 @@ int main(void) {
     CHECK(!rf_proto_pop_pairing_ack(ack, &n), "a cut request 1: no answer");
     rf_proto_close_pairing();
 
+    /* frames for several remotes: in order, refused when full */
+    uint8_t mf[RF_BURST_AIR], mout[RF_BURST_AIR], mch = 0;
+    CHECK(!rf_mcast_next(&mch, mout), "no multicast frame at the start");
+    memset(mf, 0xA5, sizeof(mf));
+    for (unsigned i = 0; i < 3 * RF_MCAST_RING; i++) { /* round the ring's end */
+        mf[0] = (uint8_t)i;
+        CHECK(rf_mcast_push(65, mf), "room for a multicast frame");
+        if (i < RF_MCAST_RING - 1) continue;
+        if (i == RF_MCAST_RING - 1) CHECK(!rf_mcast_push(65, mf), "no room when full");
+        CHECK(rf_mcast_next(&mch, mout) && mch == 65 && mout[0] == (uint8_t)(i + 1 - RF_MCAST_RING), "multicast frames in order");
+    }
+
     if (failed) {
         printf("[-] rf_proto: %d check(s) failed\n", failed);
         return 1;

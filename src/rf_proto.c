@@ -86,7 +86,7 @@ void rf_proto_set_callbacks(rf_pair_state_cb_t pair_cb, rf_bonds_changed_cb_t bo
 static uint8_t alloc_free_prefix(uint8_t slot) {
     uint8_t cand = (uint8_t)(0x1Eu + slot);
     for (int tries = 0; tries < 64; tries++, cand++) {
-        if (cand == 0x00 || cand == 0xFF || cand == 0x55 || cand == 0xAA) continue;
+        if (cand == 0x00 || cand == 0xFF || cand == 0x55 || cand == 0xAA || cand == RF_MCAST_PREFIX) continue;
         bool used = false;
         for (int i = 0; i < RF_MAX_PIPES; i++) {
             if (s_pipes[i].active && s_pipes[i].prefix == cand) { used = true; break; }
@@ -708,4 +708,27 @@ void rf_proto_tick(uint32_t now_ms) {
         if (s_log) s_log("PROTO: PAIRING TIMEOUT\r\n");
         rf_proto_close_pairing();
     }
+}
+
+/* Frames for several remotes at once */
+static uint8_t           s_mcast_frames[RF_MCAST_RING][RF_BURST_AIR];
+static uint8_t           s_mcast_ch[RF_MCAST_RING];
+static volatile uint32_t s_mcast_head, s_mcast_tail;
+
+bool rf_mcast_push(uint8_t channel, const uint8_t frame[RF_BURST_AIR]) {
+    uint32_t i = s_mcast_head % RF_MCAST_RING;
+    if (s_mcast_head - s_mcast_tail >= RF_MCAST_RING) return false;
+    s_mcast_ch[i] = channel;
+    memcpy(s_mcast_frames[i], frame, RF_BURST_AIR);
+    s_mcast_head++;
+    return true;
+}
+
+bool rf_mcast_next(uint8_t *channel, uint8_t out[RF_BURST_AIR]) {
+    uint32_t i = s_mcast_tail % RF_MCAST_RING;
+    if (s_mcast_head == s_mcast_tail) return false;
+    *channel = s_mcast_ch[i];
+    memcpy(out, s_mcast_frames[i], RF_BURST_AIR);
+    s_mcast_tail++;
+    return true;
 }

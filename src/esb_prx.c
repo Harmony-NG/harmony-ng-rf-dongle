@@ -226,7 +226,8 @@ static void apply_radio_config(void) {
         NRF_RADIO->BASE1 = hw_base;
         NRF_RADIO->PREFIX1 =
             ((uint32_t)xform_pfx(s_prefixes[4]) << 0)  |
-            ((uint32_t)xform_pfx(s_prefixes[5]) << 8);
+            ((uint32_t)xform_pfx(s_prefixes[5]) << 8)  |
+            ((uint32_t)xform_pfx(RF_MCAST_PREFIX) << 16); /* pipe 6: multicast video TX only */
         NRF_RADIO->RXADDRESSES = 0x3Fu; /* pipes 0..5 operational */
     }
 
@@ -409,6 +410,29 @@ static void burst_end(void) {
 void esb_prx_set_burst_gaps(uint16_t first_us, uint16_t gap_us) {
     s_burst_first_us = first_us;
     s_burst_gap_us = gap_us;
+}
+
+/* One waiting frame for several remotes, while nothing else goes out. The receiver is off for 0.35 ms: a remote
+ * that polls meanwhile polls again. */
+void esb_prx_send_mcast(void) {
+    uint8_t ch;
+    __disable_irq();
+    if (!s_st.pairing_open && !s_bursting && !s_burst_follows && !s_txing_ack && rf_mcast_next(&ch, &g_tx_buf[2])) {
+        radio_disable_wait();
+        NRF_RADIO->FREQUENCY = ch;
+        NRF_RADIO->TXADDRESS = 6u;
+        g_tx_buf[0] = RF_BURST_AIR;
+        g_tx_buf[1] = (uint8_t)((++s_burst_pid & 3u) << 1 | 1u); /* no ACK */
+        NRF_RADIO->MODECNF0 = (RADIO_MODECNF0_RU_Fast << RADIO_MODECNF0_RU_Pos);
+        NRF_RADIO->PACKETPTR = (uint32_t)g_tx_buf;
+        NRF_RADIO->EVENTS_END = 0;
+        NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk | RADIO_SHORTS_END_DISABLE_Msk;
+        NRF_RADIO->TASKS_TXEN = 1;
+        while (!NRF_RADIO->EVENTS_END) {}
+        NRF_RADIO->EVENTS_END = 0;
+        start_rx();
+    }
+    __enable_irq();
 }
 
 static void start_ack_tx_isr(uint8_t pipe_hw, uint8_t radio_pipe, uint8_t pid, uint16_t rxcrc) {

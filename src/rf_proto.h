@@ -87,3 +87,12 @@ bool    rf_burst_offer(uint8_t pipe_idx, uint8_t out[32]);              /* radio
 uint8_t rf_burst_on_poll(uint8_t pipe_idx, const uint8_t *poll, uint8_t len); /* frames that follow now */
 bool    rf_burst_next(uint8_t out[RF_BURST_AIR]);                       /* the next of them */
 void    rf_burst_get_stats(rf_burst_stats_t *out);
+
+/*
+ * Video for several remotes at once: frames of 62 bytes, each sent once and without an ACK, on the channel that
+ * the host names and to the address prefix that no remote gets. The remotes listen there (harmony-ng, rf_mcast.h).
+ */
+#define RF_MCAST_PREFIX 0xFEu
+#define RF_MCAST_RING   16u
+bool    rf_mcast_push(uint8_t channel, const uint8_t frame[RF_BURST_AIR]); /* false: full */
+bool    rf_mcast_next(uint8_t *channel, uint8_t out[RF_BURST_AIR]);
